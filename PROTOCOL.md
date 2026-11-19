@@ -344,7 +344,7 @@ The tail is told apart by where the `5C 55` name marker sits:
 | Lethal Lily | flickering | pulsing | chasing |
 | Ultra Santa | static | sparkle | pulsing |
 
-**Speed** (F6) runs from 0 (fastest) to 254 (slowest), and the device also reports 255 for fastest. It only matters for the moving modes. The integration's entities show it inverted, so that higher is faster.
+**Speed** (F6) runs from 0 (fastest) to 254 (slowest), and the device also reports 255 for fastest. It only matters for modes 2 and 3 (strobe and pulsing on the Skellys, sparkle and pulsing on Ultra Santa); static ignores it. On Lethal Lily, mode 1 is flickering, and whether speed changes it is untested. The manufacturer's app only uses 0 to 10: its slider runs to 10 and sends 10 minus the slider value, a new light starts at 10 and the scene presets send 0. The integration and the web controller use the same range and show it inverted, 0 slowest to 10 fastest, so that higher is faster. A slower device value (11 to 254) shows as the slowest.
 
 **Color cycle** (F4) set to 1 makes the device cycle through all colors.
 

@@ -250,7 +250,7 @@
         },
         "lights": {
           "name": "Lights",
-          "description": "A list of light channel settings: channel (required), and optionally brightness (0-255), effect_mode (mode name or 1-3), effect_speed (0 slowest to 254 fastest), rgb ([r, g, b]) and color_cycle. Anything left out keeps its current value."
+          "description": "A list of light channel settings: channel (required), and optionally brightness (0-255), effect_mode (mode name or 1-3), effect_speed (0 slowest to 10 fastest), rgb ([r, g, b]) and color_cycle. Anything left out keeps its current value."
         }
       }
     },

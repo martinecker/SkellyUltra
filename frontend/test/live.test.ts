@@ -60,7 +60,7 @@ function allStates(): Record<string, HassEntity> {
 			rgb_color: [0, 128, 255],
 		}),
 		entity(TORSO.effect_mode_entity as string, "Pulse"),
-		entity(TORSO.effect_speed_entity as string, "100"),
+		entity(TORSO.effect_speed_entity as string, "4"),
 		entity(TORSO.color_cycle_entity as string, "off"),
 		entity(HEAD.light_entity as string, "off", {
 			brightness: null,
@@ -301,12 +301,12 @@ describe("live controls", () => {
 			{ entity_id: TORSO.effect_mode_entity, option: "Strobe" },
 		]);
 		const speed = torso.querySelector("input.speed") as HTMLInputElement;
-		expect(speed.value).toBe("100");
-		change(speed, "200");
+		expect(speed.value).toBe("4");
+		change(speed, "8");
 		expect(lastCall(hass)).toEqual([
 			"number",
 			"set_value",
-			{ entity_id: TORSO.effect_speed_entity, value: 200 },
+			{ entity_id: TORSO.effect_speed_entity, value: 8 },
 		]);
 		const cycle = torso.querySelector("input.cycle") as HTMLInputElement;
 		cycle.checked = true;

@@ -928,7 +928,7 @@ data:
     - channel: 0  # Torso light
       rgb: [255, 0, 0]
       effect_mode: Pulse  # Mode name or 1-3
-      effect_speed: 200  # 0 slowest to 254 fastest, like the Effect Speed entities
+      effect_speed: 8  # 0 slowest to 10 fastest, like the Effect Speed entities
     - channel: 1  # Head light
       brightness: 128
       color_cycle: true
@@ -1010,8 +1010,8 @@ files:
     movements: [head, torso]  # as edit_file takes them
     movement_bits: 5
     eye_icon: 7  # null on Lethal Lily
-    lights:  # as edit_file takes them; effect_speed 0 slowest to 254 fastest
-      - {channel: 0, brightness: 255, effect_mode: 1, effect_speed: 254, rgb: [255, 0, 0], color_cycle: false}
+    lights:  # as edit_file takes them; effect_speed 0 slowest to 10 fastest
+      - {channel: 0, brightness: 255, effect_mode: 1, effect_speed: 10, rgb: [255, 0, 0], color_cycle: false}
 transfer: {status: uploading, in_progress: true, progress: 42, filename: boo.mp3, error: null}
 device_profile:
   type: ultra_skelly
@@ -1023,7 +1023,7 @@ device_profile:
   light_modes: [Static, Strobe, Pulse]  # effect_mode 1, 2, 3
   eye_icons:  # empty on Lethal Lily
     - {value: 1, label: 1 Blue Eyeball, url: /skelly_ultra/images/skelly/eye_icon_1.png}
-  max_effect_speed: 254
+  max_effect_speed: 10
   max_filename_length: 33  # the longest filename the device takes, with .mp3
 ```
 

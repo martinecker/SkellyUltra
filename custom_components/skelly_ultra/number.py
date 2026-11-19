@@ -90,11 +90,11 @@ class SkellyVolumeNumber(SkellyCoordinatorEntity, NumberEntity):
 
 
 class SkellyEffectSpeedNumber(SkellyCoordinatorEntity, NumberEntity):
-    """Number entity representing the effect speed for a light channel (0-254).
+    """Number entity representing the effect speed for a light channel (0-10).
 
     The speed is inverted for intuitive control:
-    - User value 0 = slowest (device speed 254)
-    - User value 254 = fastest (device speed 0)
+    - User value 0 = slowest (device speed 10)
+    - User value 10 = fastest (device speed 0)
     """
 
     _attr_native_min_value = 0
@@ -126,7 +126,8 @@ class SkellyEffectSpeedNumber(SkellyCoordinatorEntity, NumberEntity):
     def native_value(self) -> int | None:
         """Return the effect speed shown in the UI (inverted, 0=slow).
 
-        The device reports speed where 0=fast, 254=slow, and 255=fast (same as 0).
+        The device reports speed where 0=fast, 10=slow, and 255=fast (same as
+        0). Slower device values (11-254) show as 0.
         """
         device_speed = self.light_data(self.channel).get("effect_speed")
         if device_speed is None:
@@ -137,7 +138,7 @@ class SkellyEffectSpeedNumber(SkellyCoordinatorEntity, NumberEntity):
             return None
 
     async def async_set_native_value(self, value: float) -> None:
-        """Set the effect speed on the device (UI 0 = slow = device 254)."""
+        """Set the effect speed on the device (UI 0 = slow = device 10)."""
         device_speed = ui_speed_to_device(int(value))
         await self._async_command(
             self.coordinator.adapter.client.set_light_speed(

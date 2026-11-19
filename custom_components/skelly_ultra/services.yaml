@@ -250,9 +250,9 @@ edit_file:
       name: Lights
       description: >-
         A list of light channel settings. Each item needs channel (0 torso, 1 head on Ultra Skelly; 0 on 12ft Skelly, Lethal Lily and Ultra Santa);
-        brightness (0-255), effect_mode (a mode name such as Static, Strobe, Pulse, or 1-3), effect_speed (0 slowest to 254 fastest,
+        brightness (0-255), effect_mode (a mode name such as Static, Strobe, Pulse, or 1-3), effect_speed (0 slowest to 10 fastest,
         like the Effect Speed entities), rgb ([r, g, b]) and color_cycle (true/false) are optional, and anything left out keeps its current value.
-      example: '[{"channel": 0, "rgb": [255, 0, 0], "effect_mode": "Pulse", "effect_speed": 200}]'
+      example: '[{"channel": 0, "rgb": [255, 0, 0], "effect_mode": "Pulse", "effect_speed": 8}]'
       selector:
         object:
 

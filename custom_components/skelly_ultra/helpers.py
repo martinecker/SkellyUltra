@@ -110,8 +110,9 @@ def get_device_profile(entry: ConfigEntry) -> dict:
 
 # Light effect speed scales. The UI scale (Effect Speed number entities and
 # edit_file) runs from 0 slowest to MAX_UI_EFFECT_SPEED fastest. The device
-# uses the inverse (0 fastest, 254 slowest) and also reports 255 for fastest.
-MAX_UI_EFFECT_SPEED = 254
+# uses the inverse, 0 fastest to 10 slowest, the range the manufacturer's app
+# uses. The device takes values up to 254, and also reports 255 for fastest.
+MAX_UI_EFFECT_SPEED = 10
 
 
 def ui_speed_to_device(speed: int) -> int:
@@ -120,10 +121,14 @@ def ui_speed_to_device(speed: int) -> int:
 
 
 def device_speed_to_ui(speed: int) -> int:
-    """Convert an effect speed from the device's scale to the UI scale."""
+    """Convert an effect speed from the device's scale to the UI scale.
+
+    A device speed slower than the UI's slowest (11-254, set by older
+    versions or other tools) shows as the slowest, 0.
+    """
     if speed >= 255:  # also fastest, like 0
         return MAX_UI_EFFECT_SPEED
-    return MAX_UI_EFFECT_SPEED - speed
+    return max(0, MAX_UI_EFFECT_SPEED - speed)
 
 
 def movement_bits(profile: dict, parts: list[str]) -> int:

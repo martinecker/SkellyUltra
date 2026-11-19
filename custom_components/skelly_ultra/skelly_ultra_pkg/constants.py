@@ -60,7 +60,7 @@ CMD_SET_LIGHT_MODE = "AAF2"  # ch, mode (1-3), cluster u32, name
 CMD_SET_LIGHT_BRIGHTNESS = "AAF3"  # ch, brightness, cluster u32, name
 CMD_SET_LIGHT_RGB = "AAF4"  # ch, R, G, B, color cycle, cluster u32, name
 CMD_SELECT_RGB_CHANNEL = "AAF5"  # ch (the channel the app's picker edits)
-CMD_SET_LIGHT_SPEED = "AAF6"  # ch, speed (0 fastest-254 slowest), cluster u32, name
+CMD_SET_LIGHT_SPEED = "AAF6"  # ch, speed (0 fastest-254 slowest; 255 also fastest; app uses 0-10), cluster u32, name
 
 # Movement, eyes and jaw: cluster 0 + empty name = live settings
 CMD_SET_EYE_ICON = "AAF9"  # icon (1-based), 00, cluster u32, name

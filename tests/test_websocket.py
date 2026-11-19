@@ -73,7 +73,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
     hello.action = 0x01 | 0x04
     hello.eye_icon = 7
     hello.lights[1] = Light(
-        effect_type=3, brightness=128, rgb=(0, 0, 255), color_cycle=1, effect_speed=54
+        effect_type=3, brightness=128, rgb=(0, 0, 255), color_cycle=1, effect_speed=2
     )
     await action(hass, "set_file_order", file_indices=[3, 1])
     client = await hass_ws_client(hass)
@@ -111,7 +111,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
                 "channel": 0,
                 "brightness": 255,
                 "effect_mode": 1,
-                "effect_speed": 254,
+                "effect_speed": 10,
                 "rgb": [255, 0, 0],
                 "color_cycle": False,
             },
@@ -119,7 +119,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
                 "channel": 1,
                 "brightness": 128,
                 "effect_mode": 3,
-                "effect_speed": 200,  # the Effect Speed entities' scale
+                "effect_speed": 8,  # the Effect Speed entities' scale
                 "rgb": [0, 0, 255],
                 "color_cycle": True,
             },
@@ -147,7 +147,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
         {"channel": 1, "label": "Head Light"},
     ]
     assert profile["light_modes"] == ["Static", "Strobe", "Pulse"]
-    assert profile["max_effect_speed"] == 254
+    assert profile["max_effect_speed"] == 10
     assert profile["max_filename_length"] == MAX_FILENAME_LENGTH
     assert len(profile["eye_icons"]) == 18
     assert profile["eye_icons"][0] == {
@@ -179,6 +179,21 @@ async def test_files_round_trip_through_edit_file(
     setting_writes = (0xCA, 0xF2, 0xF3, 0xF4, 0xF6, 0xF9)
     assert [w for w in device.writes[writes:] if w[1] in setting_writes] == []
     assert device.file("hello.mp3").lights[0].effect_speed == 255
+
+
+async def test_edit_file_sets_an_old_slow_speed_to_the_slowest(
+    hass, setup_integration, device
+):
+    """A file slower than the app's slowest shows as 0; 0 writes the app's 10."""
+    device.file("hello.mp3").lights[0] = Light(effect_type=3, effect_speed=200)
+
+    await action(
+        hass,
+        "edit_file",
+        filename="hello.mp3",
+        lights=[{"channel": 0, "effect_speed": 0}],
+    )
+    assert device.file("hello.mp3").lights[0].effect_speed == 10
 
 
 async def test_list_targets(hass, setup_integration, hass_ws_client):

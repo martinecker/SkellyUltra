@@ -24,7 +24,6 @@ from .const import CAPABILITY_SET_ALL_LIGHTS
 from .data import skelly_data
 from .helpers import (
     MAX_UI_EFFECT_SPEED,
-    device_speed_to_ui,
     get_device_profile,
     movement_bits,
     ui_speed_to_device,
@@ -657,12 +656,13 @@ async def async_edit_file(
         current = settings_from_file_info(profile, file_info)
         # Compare speeds even for static lights, where settings_from_file_info
         # leaves them out, so an explicit speed is only sent if it changes.
-        # Round-trip through the UI scale so the device's 255 (fastest)
-        # compares equal to 0, the value a UI speed of 254 maps to.
+        # The device's 255 (fastest) compares equal to 0, the value the
+        # fastest UI speed maps to. A speed slower than the UI's slowest
+        # (11-254) is kept as it is, so asking for the slowest UI speed
+        # writes the app's slowest, 10, as the Effect Speed entities do.
         for channel, light in current.lights.items():
-            light.effect_speed = ui_speed_to_device(
-                device_speed_to_ui(file_info.lights[channel].effect_speed)
-            )
+            speed = file_info.lights[channel].effect_speed
+            light.effect_speed = 0 if speed >= 255 else speed
         changes = diff_file_settings(current, wanted)
 
         try:

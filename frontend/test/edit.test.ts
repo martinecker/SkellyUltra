@@ -55,11 +55,11 @@ describe("fileChanges", () => {
 		const draft = draftOf(file);
 		draft.movements = ["all"];
 		draft.eye_icon = 2;
-		draft.lights[1] = { ...draft.lights[1], rgb: [1, 2, 3], effect_speed: 10 };
+		draft.lights[1] = { ...draft.lights[1], rgb: [1, 2, 3], effect_speed: 3 };
 		expect(fileChanges(draftOf(file), draft)).toEqual({
 			movements: ["all"],
 			eye_icon: 2,
-			lights: [{ channel: 1, rgb: [1, 2, 3], effect_speed: 10 }],
+			lights: [{ channel: 1, rgb: [1, 2, 3], effect_speed: 3 }],
 		});
 		expect(sameSettings(draftOf(file), draft)).toBe(false);
 	});

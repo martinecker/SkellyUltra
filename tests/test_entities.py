@@ -37,7 +37,7 @@ async def test_entities_show_device_state(hass: HomeAssistant, mock_ble, config_
     device.eye_icon = 10
     device.action = 0x01 | 0x04  # head + torso
     device.lights[1] = Light(
-        effect_type=3, brightness=128, rgb=(0, 255, 0), effect_speed=50
+        effect_type=3, brightness=128, rgb=(0, 255, 0), effect_speed=3
     )
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
@@ -75,8 +75,7 @@ async def test_entities_show_device_state(hass: HomeAssistant, mock_ble, config_
     )
     # The UI shows speed as "higher is faster"; the device stores it inverted.
     assert (
-        hass.states.get(entity_id(hass, entry, "number", "effect_speed_1")).state
-        == "204"
+        hass.states.get(entity_id(hass, entry, "number", "effect_speed_1")).state == "7"
     )
 
 
@@ -139,7 +138,7 @@ async def test_light_effect_mode_and_speed(hass, setup_integration, device):
         "number",
         "set_value",
         entity_id(hass, entry, "number", "effect_speed_0"),
-        value=254,
+        value=10,
     )
     # Fastest in the UI is the device's fastest speed (0 or 255).
     assert device.lights[0].effect_speed in (0, 255)
@@ -150,7 +149,23 @@ async def test_light_effect_mode_and_speed(hass, setup_integration, device):
         entity_id(hass, entry, "number", "effect_speed_0"),
         value=0,
     )
-    assert device.lights[0].effect_speed == 254  # slowest
+    assert device.lights[0].effect_speed == 10  # slowest, as in the app
+
+
+@pytest.mark.parametrize(
+    ("device_speed", "shown"),
+    [(0, "10"), (255, "10"), (10, "0"), (4, "6"), (11, "0"), (200, "0")],
+)
+async def test_effect_speed_outside_the_app_range(
+    hass, config_entry, mock_ble, device_speed, shown
+):
+    """The UI runs 0-10 like the app; slower device speeds show as 0."""
+    mock_ble.lights[0] = Light(effect_type=3, effect_speed=device_speed)
+    assert await hass.config_entries.async_setup(config_entry.entry_id)
+    await hass.async_block_till_done()
+    state = hass.states.get(entity_id(hass, config_entry, "number", "effect_speed_0"))
+    assert state.state == shown
+    assert state.attributes["max"] == 10
 
 
 async def test_eye_icon(hass, setup_integration, device):

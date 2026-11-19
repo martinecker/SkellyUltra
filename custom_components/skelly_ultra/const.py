@@ -302,8 +302,8 @@ MOODS: dict[str, MoodDef] = {
     },
 }
 
-# Mood light speeds in device units (0 = fastest, 254 = slowest)
-MOOD_LIGHT_SPEEDS: dict[str, int] = {"slow": 200, "fast": 40}
+# Mood light speeds in device units (0 = fastest, 10 = slowest)
+MOOD_LIGHT_SPEEDS: dict[str, int] = {"slow": 8, "fast": 2}
 
 # Flat list of all BLE name substrings to match during scan filtering (lowercase).
 # Derived from DEVICE_PROFILES so it stays in sync automatically.

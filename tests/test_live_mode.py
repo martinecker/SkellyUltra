@@ -109,6 +109,7 @@ async def test_mood_and_restore_use_f1_and_keep_the_scene(
     assert not light_writes(device, *PER_CHANNEL_LIGHTS)
     assert device.live_scene == LightScene.CHRISTMAS
     assert rest_server.plays[-1].lights[0].rgb == (160, 0, 255)
+    assert rest_server.plays[-1].lights[0].effect_speed == 8  # spooky is slow
     assert device.lights[0].rgb == (1, 2, 3) and device.lights[0].brightness == 200
 
 
