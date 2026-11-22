@@ -197,7 +197,8 @@ class BluetoothManager:
         Args:
             allow_scanner: Whether to allow background scanner (False for subprocess operations)
         """
-        self._connected_devices: dict[str, DeviceInfo] = {}  # MAC -> DeviceInfo
+        # Upper-case MAC -> DeviceInfo
+        self._connected_devices: dict[str, DeviceInfo] = {}
         self._device_cache: dict[str, str] = {}  # Device name -> MAC address
         self._scanner_task: asyncio.Task | None = None
         self._scanner_running = False
@@ -830,9 +831,9 @@ class BluetoothManager:
         except DBusError as exc:
             _LOGGER.debug("Failed to read device name for %s: %s", mac, exc)
 
-        self._connected_devices[mac] = DeviceInfo(
+        self._connected_devices[normalized_mac] = DeviceInfo(
             name=device_name,
-            mac=mac,
+            mac=normalized_mac,
             adapter_path=adapter_path,
             pipewire_node=pipewire_node,
         )
@@ -1727,7 +1728,7 @@ class BluetoothManager:
 
         self._forget_device_adapter(normalized_mac, target_adapter)
 
-        device_info = self._connected_devices.pop(mac, None)
+        device_info = self._connected_devices.pop(normalized_mac, None)
         connected_adapter = device_info.adapter_path if device_info else None
         if (
             connected_adapter
@@ -2322,19 +2323,16 @@ class BluetoothManager:
             return success
 
         # Disconnect specific device
-        normalized_mac = self._normalize_mac(mac)
+        mac = self._normalize_mac(mac)
         device_info = self._connected_devices.get(mac)
-        adapters = self._known_device_adapters(normalized_mac)
+        adapters = self._known_device_adapters(mac)
         adapter_path = adapters[0] if adapters else None
         if not adapter_path and device_info and device_info.adapter_path:
             adapter_path = device_info.adapter_path
 
         if device_info is None:
             _LOGGER.info("Device %s not in connected list", mac)
-            if (
-                adapter_path
-                and self._adapter_connections.get(adapter_path) == normalized_mac
-            ):
+            if adapter_path and self._adapter_connections.get(adapter_path) == mac:
                 self._adapter_connections[adapter_path] = None
             return True
 
@@ -2347,10 +2345,7 @@ class BluetoothManager:
         except RuntimeError:
             _LOGGER.info("Device %s unknown to BlueZ, assuming disconnected", mac)
             self._connected_devices.pop(mac, None)
-            if (
-                adapter_path
-                and self._adapter_connections.get(adapter_path) == normalized_mac
-            ):
+            if adapter_path and self._adapter_connections.get(adapter_path) == mac:
                 self._adapter_connections[adapter_path] = None
             return True
 
@@ -2361,10 +2356,7 @@ class BluetoothManager:
             _LOGGER.debug("Disconnect call failed for %s: %s", mac, exc)
 
         self._connected_devices.pop(mac, None)
-        if (
-            adapter_path
-            and self._adapter_connections.get(adapter_path) == normalized_mac
-        ):
+        if adapter_path and self._adapter_connections.get(adapter_path) == mac:
             self._adapter_connections[adapter_path] = None
         return True
 
@@ -2385,7 +2377,7 @@ class BluetoothManager:
         Returns:
             DeviceInfo or None if not connected
         """
-        return self._connected_devices.get(mac)
+        return self._connected_devices.get(self._normalize_mac(mac))
 
     def get_device_by_name(self, name: str) -> DeviceInfo | None:
         """Get device info by name.
