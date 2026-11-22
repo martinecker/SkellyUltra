@@ -18,6 +18,10 @@ logger = logging.getLogger(__name__)
 # poll loop gives up on its proxy session and reports a drop.
 PROXY_POLL_ERROR_LIMIT = 3
 
+# Seconds a pairing request may take beyond its own timeout. The REST
+# server allows a sudo pairing timeout + 45 s, so this must be more.
+PAIRING_HTTP_MARGIN = 60
+
 
 __all__ = ["ConnectionLostError", "SkellyClient"]
 
@@ -1115,7 +1119,9 @@ class SkellyClient:
             """Single pairing attempt. Returns (mac_address, response_data)."""
             try:
                 logger.debug("Attempting to pair and trust device: %s", live_name)
-                http_timeout = timeout + 10  # Add buffer for HTTP response
+                # Giving up before the server would start a second pairing
+                # while the first still runs
+                http_timeout = timeout + PAIRING_HTTP_MARGIN
                 timeout_config = aiohttp.ClientTimeout(total=http_timeout)
                 session = self._get_rest_session()
                 async with session.post(

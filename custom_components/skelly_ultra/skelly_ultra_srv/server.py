@@ -18,6 +18,7 @@ from .audio_player import AudioPlayer, PlayResult
 from .ble_session_manager import BLESessionManager
 from .bluetooth_manager import BluetoothManager, DeviceInfo, StaleBondError
 from .link_quality import MgmtPermissionError, async_get_link_info
+from .pair_cli import check_adapter_path, check_mac, check_pin, check_timeout
 from .pipewire_utils import resolve_bluez_output_node, set_node_volume
 
 _LOGGER = logging.getLogger(__name__)
@@ -597,9 +598,15 @@ class SkellyUltraServer:
             data = await request.json()
             self._log_request(endpoint, data)
 
-            pin = data.get("pin", "1234")
-            timeout = data.get("timeout", 30.0)
-            adapter_path = data.get("adapter_path")
+            try:
+                pin = check_pin(data.get("pin", "1234"))
+                # Goes on to a pairing subprocess that runs as root
+                timeout = check_timeout(data.get("timeout", 30.0))
+                adapter_path = data.get("adapter_path")
+                if adapter_path is not None:
+                    adapter_path = check_adapter_path(adapter_path)
+            except ValueError as exc:
+                return self._json_error(endpoint, str(exc), 400)
             # The Skelly's BLE address: its live link goes on the same adapter
             ble_address = data.get("ble_address")
 
@@ -611,9 +618,10 @@ class SkellyUltraServer:
                 mac = data.get("mac")
                 if not mac:
                     return self._json_error(endpoint, "mac is required", 400)
-
-            if not pin:
-                return self._json_error(endpoint, "pin is required", 400)
+                try:
+                    mac = check_mac(mac)
+                except ValueError as exc:
+                    return self._json_error(endpoint, str(exc), 400)
 
             # Pairing discovers on a D-Bus connection of its own (or in a sudo
             # subprocess), so keep the BLE scanner's discovery calls out of

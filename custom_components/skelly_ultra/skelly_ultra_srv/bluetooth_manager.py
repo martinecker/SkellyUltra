@@ -16,6 +16,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError, InterfaceNotFoundError
 from dbus_next.service import ServiceInterface, method, signal
 
+from . import pair_cli
 from .bluez_discovery import run_discovery_call
 from .pipewire_utils import resolve_bluez_output_node
 
@@ -28,6 +29,10 @@ STALE_CONNECTION_GRACE = 15.0
 # Stale checks further apart than this (e.g. while the scanner was paused
 # for playback) don't count as one stale period
 STALE_CHECK_MAX_GAP = 60.0
+# How much longer than pair_cli's own limit a sudo pairing may take before
+# it is stopped. The HA client's PAIRING_HTTP_MARGIN must cover
+# PAIRING_OVERHEAD plus this.
+SUDO_PAIRING_MARGIN = 15.0
 
 
 class StaleBondError(RuntimeError):
@@ -1254,10 +1259,10 @@ class BluetoothManager:
     ) -> bool:
         """Pair device using sudo to elevate privileges only for pairing.
 
-        This method invokes a Python subprocess with sudo that performs
-        the D-Bus pairing operation. This allows the main server to run
-        as a regular user (for PipeWire access) while only elevating
-        for the pairing operation.
+        Runs pair_cli (`sudo -n <this Python> -m skelly_ultra_srv.pair_cli`)
+        with the values as separate arguments and the PIN on stdin, so the
+        server can run as a regular user (for PipeWire access) and only
+        pairing runs as root.
 
         Args:
             mac: MAC address of the device to pair
@@ -1266,54 +1271,43 @@ class BluetoothManager:
             timeout: Maximum time to wait for pairing
 
         Returns:
-            True if pairing successful, False otherwise
+            True if pairing succeeded
 
         Raises:
-            RuntimeError: If sudo fails or pairing fails
+            RuntimeError: If the values are invalid, sudo fails, or pairing
+                fails
         """
+        try:
+            mac = pair_cli.check_mac(mac)
+            adapter_path = pair_cli.check_adapter_path(adapter_path)
+            pin = pair_cli.check_pin(pin)
+            timeout = pair_cli.check_timeout(timeout)
+        except ValueError as exc:
+            raise RuntimeError(f"Cannot pair: {exc}") from exc
+
+        # The folder that contains the skelly_ultra_srv package, so
+        # `-m skelly_ultra_srv.pair_cli` finds it (sudo keeps the working
+        # folder)
         component_root = Path(__file__).resolve().parent.parent
-
-        script = f"""
-import asyncio
-import logging
-import sys
-
-logging.basicConfig(
-    level=logging.DEBUG,
-    format='[skelly_ultra_srv.sudo_pairing] %(levelname)s - %(message)s',
-    stream=sys.stderr,
-)
-
-_LOGGER = logging.getLogger(__name__)
-_LOGGER.info("Starting sudo pairing subprocess")
-
-sys.path.insert(0, {component_root.as_posix()!r})
-
-from skelly_ultra_srv.bluetooth_manager import BluetoothManager
-
-
-async def main() -> None:
-    manager = BluetoothManager(allow_scanner=False)
-    try:
-        success = await manager.pair_and_trust_by_mac(
-            {mac!r}, {pin!r}, {timeout}, adapter_path={adapter_path!r}
-        )
-    except Exception as exc:  # pragma: no cover - executed in subproc
-        _LOGGER.error("Pairing failed: %s", exc)
-        sys.exit(2)
-    else:
-        sys.exit(0 if success else 1)
-
-
-if __name__ == "__main__":
-    asyncio.run(main())
-"""
-
-        cmd_line = f'sudo -n {sys.executable} -c "<python script>"'
+        command = [
+            "sudo",
+            "-n",  # Non-interactive: fail instead of asking for a password
+            sys.executable,
+            "-m",
+            "skelly_ultra_srv.pair_cli",
+            "--mac",
+            mac,
+            "--adapter",
+            adapter_path,
+            "--timeout",
+            str(timeout),
+        ]
         _LOGGER.info(
-            "Attempting pairing with sudo elevation for %s - Command: %s", mac, cmd_line
+            "Pairing %s on %s with sudo: %s",
+            mac,
+            self._format_adapter(adapter_path),
+            " ".join(command),
         )
-        _LOGGER.debug("Sudo script content:\n%s", script)
 
         # Pause background scanner during sudo pairing to avoid discovery
         # conflicts. Counted like other pauses, so pairing during playback
@@ -1323,66 +1317,58 @@ if __name__ == "__main__":
             _LOGGER.debug("Pausing background scanner during sudo pairing")
             await self.pause_background_scanner()
 
-            # Run the script with sudo -n (non-interactive, fail if password required)
-            # Note: stderr is NOT captured so subprocess output flows immediately to console
             proc = await asyncio.create_subprocess_exec(
-                "sudo",
-                "-n",  # Non-interactive mode - fail if password required
-                sys.executable,
-                "-c",
-                script,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=None,  # Let stderr flow to parent for real-time output
+                *command,
+                cwd=component_root,
+                # Its own process group: sudo without use_pty ignores signals
+                # from its parent's group, so a SIGTERM from here would not
+                # reach pair_cli
+                start_new_session=True,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
             )
+            _LOGGER.debug("Sudo pairing started with PID: %s", proc.pid)
 
-            _LOGGER.debug("Subprocess started with PID: %s", proc.pid)
-
+            # pair_cli gives up after timeout + PAIRING_OVERHEAD itself
+            limit = timeout + pair_cli.PAIRING_OVERHEAD + SUDO_PAIRING_MARGIN
             try:
-                stdout, _ = await asyncio.wait_for(
-                    proc.communicate(), timeout=timeout + 10
-                )
-                _LOGGER.debug(
-                    "Subprocess completed with returncode: %s, stdout: %s",
-                    proc.returncode,
-                    stdout.decode() if stdout else "",
+                _, stderr = await asyncio.wait_for(
+                    proc.communicate(f"{pin}\n".encode()), timeout=limit
                 )
             except TimeoutError:
-                _LOGGER.error(
-                    "Subprocess timed out after %s seconds, killing process",
-                    timeout + 10,
-                )
-                proc.kill()
-                await proc.wait()
-                error_msg = f"Sudo pairing timed out after {timeout + 10}s"
+                await self._stop_pairing_process(proc)
+                error_msg = f"Sudo pairing timed out after {limit:.0f}s"
                 _LOGGER.error(error_msg)
                 raise RuntimeError(error_msg) from None
+            except asyncio.CancelledError:
+                # Don't leave a root pairing running for nobody
+                await asyncio.shield(self._stop_pairing_process(proc))
+                raise
 
-            stdout_str = stdout.decode() if stdout else ""
+            output = (stderr or b"").decode(errors="replace").strip()
+            for line in output.splitlines():
+                _LOGGER.info("sudo pairing: %s", line)
 
-            if proc.returncode == 0:
+            if proc.returncode == pair_cli.EXIT_PAIRED:
                 _LOGGER.info("Sudo pairing successful for %s", mac)
-                if stdout_str:
-                    _LOGGER.debug("Sudo stdout: %s", stdout_str)
                 return True
 
-            # Exit code 1 from sudo -n typically means password required
-            # Exit code 2 is what our subprocess uses for exceptions
-            if proc.returncode == 1:
+            if proc.returncode == 1 and "password" in output.lower():
                 error_msg = (
-                    f"Sudo requires password but cannot prompt interactively. "
-                    f"To fix this, configure passwordless sudo for Python:\n"
-                    f"1. Run: sudo visudo\n"
-                    f"2. Add line: {os.getenv('USER', 'youruser')} ALL=(ALL) NOPASSWD: /usr/bin/python3\n"
-                    f"3. Save and try again.\n"
-                    f"Alternatively, run the server as root or manually pair: bluetoothctl -> pair {mac}"
+                    "Sudo requires a password but cannot prompt for one. "
+                    "Allow passwordless sudo for the server's Python "
+                    f"({sys.executable}), see the README's "
+                    '"Configure Sudo for Pairing", run the server as root, '
+                    f"or pair manually: bluetoothctl -> pair {mac}"
                 )
                 _LOGGER.error(error_msg)
                 raise RuntimeError(error_msg)
 
-            # Exit code 2 means our subprocess caught an exception (stderr has details)
+            last_line = output.splitlines()[-1] if output else ""
             error_msg = f"Sudo pairing failed (exit code {proc.returncode})"
-            if stdout_str:
-                error_msg += f" - stdout: {stdout_str}"
+            if last_line:
+                error_msg += f": {last_line}"
             _LOGGER.error(error_msg)
             raise RuntimeError(error_msg)
 
@@ -1401,6 +1387,24 @@ if __name__ == "__main__":
             # Restarts the background scanner if it was running before
             _LOGGER.debug("Resuming background scanner after sudo pairing")
             await self.resume_background_scanner()
+
+    @staticmethod
+    async def _stop_pairing_process(proc: asyncio.subprocess.Process) -> None:
+        """Stop a sudo pairing that ran too long.
+
+        SIGTERM first: sudo passes it on to pair_cli, which runs as root, while
+        a SIGKILL would only end sudo itself.
+        """
+        if proc.returncode is not None:
+            return
+        with contextlib.suppress(ProcessLookupError):
+            proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 5.0)
+        except TimeoutError:
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
 
     async def _async_pair_without_root(
         self,
