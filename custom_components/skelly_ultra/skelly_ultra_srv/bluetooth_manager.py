@@ -30,6 +30,24 @@ STALE_CONNECTION_GRACE = 15.0
 STALE_CHECK_MAX_GAP = 60.0
 
 
+class StaleBondError(RuntimeError):
+    """The device rejected the link key BlueZ has stored for it.
+
+    The device forgot the pairing (e.g. after a reset) while BlueZ still
+    holds the old key, so every connect fails until the bond is removed and
+    the device pairs again.
+    """
+
+    def __init__(self, mac: str, adapter_path: str) -> None:
+        """Remember which bond is stale."""
+        super().__init__(
+            f"Device {mac} rejected the stored pairing key on {adapter_path} "
+            "(it forgot the pairing); remove the bond and pair it again"
+        )
+        self.mac = mac
+        self.adapter_path = adapter_path
+
+
 class DeviceInfo(NamedTuple):
     """Information about a connected Bluetooth device."""
 
@@ -1716,6 +1734,34 @@ if __name__ == "__main__":
         if self._adapter_connections.get(target_adapter) == normalized_mac:
             self._adapter_connections[target_adapter] = None
 
+    async def remove_bond(self, mac: str, adapter_path: str) -> None:
+        """Remove a device's bond on one adapter, so it can pair there again.
+
+        Unlike _async_unpair_device, this removes the device object on the
+        given adapter even if the device is known on other adapters too.
+
+        Raises:
+            RuntimeError: If BlueZ refuses to remove the device
+        """
+        normalized_mac = self._normalize_mac(mac)
+        device_path = self._device_path_for_adapter(adapter_path, normalized_mac)
+        adapter, _ = await self._async_get_adapter(adapter_path)
+        try:
+            await adapter.call_remove_device(device_path)
+        except DBusError as exc:
+            raise RuntimeError(
+                f"Failed to remove the bond of {mac} on "
+                f"{self._format_adapter(adapter_path)}: {exc}"
+            ) from exc
+        _LOGGER.info(
+            "Removed the bond of %s on %s",
+            normalized_mac,
+            self._format_adapter(adapter_path),
+        )
+        self._forget_device_adapter(normalized_mac, adapter_path)
+        if self._adapter_connections.get(adapter_path) == normalized_mac:
+            self._adapter_connections[adapter_path] = None
+
     async def _async_pair_device(self, device: Any, timeout: float) -> None:
         """Run the BlueZ pair command with a timeout."""
 
@@ -2189,6 +2235,7 @@ if __name__ == "__main__":
                 raise RuntimeError(f"Failed to trust device {mac}: {exc}") from exc
 
         connected = False
+        key_missing = False
         try:
             await asyncio.wait_for(device.call_connect(), timeout=30.0)
             connected = True
@@ -2198,11 +2245,17 @@ if __name__ == "__main__":
             _LOGGER.warning(
                 "Connect() raised for %s via %s: %s", mac, adapter_display, exc
             )
+            # BlueZ's "br-connection-key-missing": the device no longer
+            # knows the link key stored here
+            key_missing = "key-missing" in str(exc).lower()
         finally:
             try:
                 connected = await self._async_device_property(device_props, "Connected")
             except DBusError as exc:
                 _LOGGER.debug("Failed to read Connected state for %s: %s", mac, exc)
+
+        if key_missing:
+            raise StaleBondError(mac, adapter_path)
 
         if not connected:
             error_msg = (

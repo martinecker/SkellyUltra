@@ -16,7 +16,7 @@ from aiohttp import web
 from .adapter_selection import LiveConstraints
 from .audio_player import AudioPlayer, PlayResult
 from .ble_session_manager import BLESessionManager
-from .bluetooth_manager import BluetoothManager, DeviceInfo
+from .bluetooth_manager import BluetoothManager, DeviceInfo, StaleBondError
 from .link_quality import MgmtPermissionError, async_get_link_info
 from .pipewire_utils import resolve_bluez_output_node, set_node_volume
 
@@ -469,18 +469,31 @@ class SkellyUltraServer:
                 if not device_name:
                     return self._json_error(endpoint, "device_name is required", 400)
                 _LOGGER.info("Received %s request for: %s", endpoint, device_name)
-                success, mac = await self.bt_manager.connect_by_name(
-                    device_name, pin, preferred_adapter=preferred_adapter
-                )
             else:
                 mac = data.get("mac")
                 if not mac:
                     return self._json_error(endpoint, "mac is required", 400)
                 _LOGGER.info("Received %s request for: %s", endpoint, mac)
-                success = await self.bt_manager.connect_by_mac(
+                device_name = None
+
+            async def connect() -> tuple[bool, str | None]:
+                if by_name:
+                    return await self.bt_manager.connect_by_name(
+                        device_name, pin, preferred_adapter=preferred_adapter
+                    )
+                connected = await self.bt_manager.connect_by_mac(
                     mac, pin, preferred_adapter=preferred_adapter
                 )
-                device_name = None
+                return connected, mac
+
+            try:
+                success, mac = await connect()
+            except StaleBondError as exc:
+                # The device forgot the pairing: pair it again once, on the
+                # same adapter, and retry. A second stale bond fails the call.
+                _LOGGER.warning("%s: %s; pairing it again", endpoint, exc)
+                await self._repair_stale_bond(exc, pin)
+                success, mac = await connect()
             if success:
                 self._remember_live_address(ble_address, mac)
 
@@ -517,6 +530,19 @@ class SkellyUltraServer:
         except Exception as exc:
             _LOGGER.exception("Unexpected error in %s", endpoint)
             return self._json_error(endpoint, str(exc), 500)
+
+    async def _repair_stale_bond(self, exc: StaleBondError, pin: str) -> None:
+        """Remove a stale bond and pair the device again on the same adapter."""
+        # Pairing discovers on a D-Bus connection of its own, so keep the BLE
+        # scanner's discovery calls out of its way (see bluez_discovery)
+        try:
+            await self.ble_manager.pause_scanning()
+            await self.bt_manager.remove_bond(exc.mac, exc.adapter_path)
+            await self.bt_manager.pair_and_trust_by_mac(
+                exc.mac, pin, adapter_path=exc.adapter_path
+            )
+        finally:
+            await self.ble_manager.resume_scanning()
 
     async def handle_connect_by_name(self, request: web.Request) -> web.Response:
         """Handle POST /connect_by_name endpoint.
