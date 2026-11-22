@@ -58,7 +58,7 @@ async def test_payloads_match_the_frontend_fixtures(
     hello = device.file("hello.mp3")
     hello.action = 0x01 | 0x04
     hello.eye_icon = 7
-    hello.lights[1] = Light(effect_type=3, rgb=(0, 0, 255), color_cycle=1)
+    hello.lights[1] = Light(effect_mode=3, rgb=(0, 0, 255), color_cycle=1)
     await action(hass, "set_file_order", file_indices=[1])
     client = await hass_ws_client(hass)
 

@@ -193,8 +193,8 @@ def _light_hex(light: LightInfo) -> str:
     """Return one channel's 7 F1 bytes: mode, brightness, R, G, B, color
     cycle, speed. Raise ValueError for a value out of range.
     """
-    if not 1 <= light.effect_type <= 3:
-        raise ValueError(f"Light mode must be 1, 2, or 3, got {light.effect_type}")
+    if not 1 <= light.effect_mode <= 3:
+        raise ValueError(f"Light mode must be 1, 2, or 3, got {light.effect_mode}")
     values = (light.brightness, *light.rgb, light.effect_speed)
     if len(light.rgb) != 3 or not all(0 <= v <= 255 for v in values):
         raise ValueError(f"Light values must be between 0 and 255, got {light}")
@@ -204,7 +204,7 @@ def _light_hex(light: LightInfo) -> str:
     return "".join(
         int_to_hex(v, 1)
         for v in (
-            light.effect_type,
+            light.effect_mode,
             light.brightness,
             r,
             g,

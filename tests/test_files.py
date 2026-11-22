@@ -365,7 +365,7 @@ async def test_delete_needs_name_or_index_and_cluster(hass, setup_integration, d
 async def test_edit_file_changes_only_given_settings(hass, setup_integration, device):
     f = device.file("scream.mp3")
     f.action, f.eye_icon = 0x01, 3
-    f.lights[1] = Light(effect_type=2, brightness=100, rgb=(255, 0, 0), effect_speed=50)
+    f.lights[1] = Light(effect_mode=2, brightness=100, rgb=(255, 0, 0), effect_speed=50)
     other = device.file("hello.mp3")
     other_before = (other.action, other.eye_icon, list(other.lights))
     live_before = (device.action, device.eye_icon, list(device.lights))
@@ -383,7 +383,7 @@ async def test_edit_file_changes_only_given_settings(hass, setup_integration, de
     assert f.eye_icon == 5
     assert f.action == 0x01, "movement left out: kept"
     assert f.lights[1] == Light(
-        effect_type=3, brightness=100, rgb=(255, 0, 0), effect_speed=50
+        effect_mode=3, brightness=100, rgb=(255, 0, 0), effect_speed=50
     )
     assert f.lights[0].rgb == (0, 255, 0)
     assert (other.action, other.eye_icon, other.lights) == other_before, (
@@ -417,7 +417,7 @@ def halloween_scream(device):
     setup_integration, which reads the file list."""
     f = device.file("scream.mp3")
     f.scene = LightScene.HALLOWEEN
-    f.lights[1] = Light(effect_type=2, brightness=100, rgb=(255, 0, 0), effect_speed=50)
+    f.lights[1] = Light(effect_mode=2, brightness=100, rgb=(255, 0, 0), effect_speed=50)
     return f
 
 
@@ -440,7 +440,7 @@ async def test_edit_file_lights_go_in_one_f1_that_keeps_the_scene(
     assert f.scene == LightScene.HALLOWEEN
     assert f.lights[0].rgb == (0, 255, 0)
     assert f.lights[1] == Light(
-        effect_type=2, brightness=100, rgb=(255, 0, 0), effect_speed=50
+        effect_mode=2, brightness=100, rgb=(255, 0, 0), effect_speed=50
     ), "the channel left out is sent as it was"
 
 

@@ -249,7 +249,7 @@ def _file_payload(profile: dict, file_info: Any, enabled: bool) -> dict[str, Any
             {
                 "channel": channel,
                 "brightness": light.brightness,
-                "effect_mode": light.effect_type,
+                "effect_mode": light.effect_mode,
                 "effect_speed": device_speed_to_ui(light.effect_speed),
                 "rgb": list(light.rgb),
                 "color_cycle": bool(light.color_cycle),

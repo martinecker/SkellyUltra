@@ -26,7 +26,7 @@ CHANNELS = 6
 class Light:
     """One light channel's settings, as the device stores them."""
 
-    effect_type: int = 1  # 1 static, 2 strobe, 3 pulse
+    effect_mode: int = 1  # 1 static, 2 strobe, 3 pulse
     brightness: int = 255
     rgb: tuple[int, int, int] = (255, 0, 0)
     color_cycle: int = 0
@@ -35,7 +35,7 @@ class Light:
     def to_bytes(self) -> bytes:
         return bytes(
             [
-                self.effect_type,
+                self.effect_mode,
                 self.brightness,
                 *self.rgb,
                 self.color_cycle,
@@ -340,7 +340,7 @@ class FakeSkellyDevice:
     def _cmd_AAF2(self, p):
         cluster = int.from_bytes(p[2:6], "big")
         for ch in self._channels(p[0]):
-            self._target_lights(cluster, self._name_after(p, 6))[ch].effect_type = p[1]
+            self._target_lights(cluster, self._name_after(p, 6))[ch].effect_mode = p[1]
 
     def _cmd_AAF3(self, p):
         cluster = int.from_bytes(p[2:6], "big")

@@ -7,10 +7,10 @@ from custom_components.skelly_ultra.skelly_ultra_pkg.constants import LightScene
 from custom_components.skelly_ultra.skelly_ultra_pkg.parser import LightInfo
 
 RED = LightInfo(
-    effect_type=1, brightness=200, rgb=(255, 0, 0), color_cycle=0, effect_speed=0
+    effect_mode=1, brightness=200, rgb=(255, 0, 0), color_cycle=0, effect_speed=0
 )
 BLUE = LightInfo(
-    effect_type=3, brightness=100, rgb=(0, 0, 255), color_cycle=1, effect_speed=40
+    effect_mode=3, brightness=100, rgb=(0, 0, 255), color_cycle=1, effect_speed=40
 )
 RED_HEX = "01C8FF00000000"
 BLUE_HEX = "036400 00FF0128".replace(" ", "")

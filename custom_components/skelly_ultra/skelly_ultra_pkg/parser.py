@@ -12,11 +12,11 @@ from . import constants as const
 
 @dataclass
 class LightInfo:
-    effect_type: int  # aka Lighting Type: 1 == static, 2 == strobe, 3 == pulsing
+    effect_mode: int  # light mode: 1 == static, 2 == strobe, 3 == pulsing
     brightness: int  # 0-255
     rgb: tuple
     color_cycle: int  # 0 == no color cycle, 1 == cycle all colors
-    effect_speed: int  # 0-255, where 0 and 255 seem to represent the same (fast) speed and 0 is fastest and 254 is slowest; used by effect_type 2 (strobe) and 3 (pulsing) only
+    effect_speed: int  # 0-255, where 0 and 255 seem to represent the same (fast) speed and 0 is fastest and 254 is slowest; used by effect_mode 2 (strobe) and 3 (pulsing) only
 
 
 @dataclass
@@ -188,7 +188,7 @@ def _parse_lights(hexstr: str, offset: int, count: int = 6) -> list[LightInfo]:
             continue
         lights.append(
             LightInfo(
-                effect_type=int(chunk[0:2], 16),
+                effect_mode=int(chunk[0:2], 16),
                 brightness=int(chunk[2:4], 16),
                 rgb=(int(chunk[4:6], 16), int(chunk[6:8], 16), int(chunk[8:10], 16)),
                 color_cycle=int(chunk[10:12], 16),

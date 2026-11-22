@@ -77,7 +77,7 @@ async def test_perform_speaks_with_mood_and_restores_look(
     # While the line played: spooky look (purple pulsing lights, spiral eyes, full movement)
     look = rest_server.plays[-1]
     assert look.eye_icon == 9  # "9 Color Spiral" on the Ultra Skelly
-    assert look.lights[0].rgb == (160, 0, 255) and look.lights[0].effect_type == 3
+    assert look.lights[0].rgb == (160, 0, 255) and look.lights[0].effect_mode == 3
     assert look.lights[1].rgb == (160, 0, 255)
     assert look.action == 255
     # Afterwards: eyes and lights back as they were
@@ -117,7 +117,7 @@ async def test_mood_without_a_speed_still_uses_f1(
     hass, setup_integration, device, rest_server, tts_entity
 ):
     """The friendly mood sets no speed: F1 takes each channel's current one."""
-    device.lights[1] = Light(effect_type=1, effect_speed=77)
+    device.lights[1] = Light(effect_mode=1, effect_speed=77)
     await advance(hass, 31)  # next poll picks up the speed above
     device.writes.clear()
 

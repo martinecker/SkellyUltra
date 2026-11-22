@@ -449,7 +449,7 @@ class SkellyStage:
             rgb = tuple(colors[min(position, len(colors) - 1)])
             lights[channel] = LightSettings(
                 brightness=255,
-                effect_type=mode,
+                effect_mode=mode,
                 effect_speed=speed,
                 rgb=rgb,
                 color_cycle=color_cycle,
@@ -457,7 +457,7 @@ class SkellyStage:
             changes[channel] = {
                 "rgb": rgb,
                 "brightness": 255,
-                "effect_type": mode,
+                "effect_mode": mode,
                 "color_cycle": color_cycle,
             }
             if speed is not None:

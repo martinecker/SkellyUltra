@@ -165,7 +165,7 @@ class SkellyCoordinator(DataUpdateCoordinator):
         """Update light channels optimistically, see async_update_data_optimistic.
 
         changes maps a channel to the fields that changed on it (rgb,
-        brightness, effect_type, effect_speed, color_cycle); the channel's
+        brightness, effect_mode, effect_speed, color_cycle); the channel's
         other fields stay as they are.
         """
         lights = [dict(light) for light in (self.data or {}).get("lights") or []]
@@ -528,14 +528,14 @@ class SkellyCoordinator(DataUpdateCoordinator):
             return {
                 "brightness": None,
                 "rgb": None,
-                "effect_type": None,
+                "effect_mode": None,
                 "color_cycle": None,
                 "effect_speed": None,
             }
         return {
             "brightness": int(getattr(light, "brightness", 0)),
             "rgb": tuple(getattr(light, "rgb", (0, 0, 0))),
-            "effect_type": int(getattr(light, "effect_type", 1)),
+            "effect_mode": int(getattr(light, "effect_mode", 1)),
             "color_cycle": int(getattr(light, "color_cycle", 0)),
             "effect_speed": int(getattr(light, "effect_speed", 0)),
         }
@@ -717,7 +717,7 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     "pin_code": pin_code,
                     # Firmware version as shown, e.g. "v68"; read on connect
                     "firmware_version": format_firmware_version(self.firmware_version),
-                    # lights is a list of small dicts with brightness, rgb, effect_type, color_cycle, and effect_speed
+                    # lights is a list of small dicts with brightness, rgb, effect_mode, color_cycle, and effect_speed
                     "lights": [
                         self._light_state_dict(light0),
                         self._light_state_dict(light1),

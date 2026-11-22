@@ -73,7 +73,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
     hello.action = 0x01 | 0x04
     hello.eye_icon = 7
     hello.lights[1] = Light(
-        effect_type=3, brightness=128, rgb=(0, 0, 255), color_cycle=1, effect_speed=2
+        effect_mode=3, brightness=128, rgb=(0, 0, 255), color_cycle=1, effect_speed=2
     )
     await action(hass, "set_file_order", file_indices=[3, 1])
     client = await hass_ws_client(hass)
@@ -162,7 +162,7 @@ async def test_files_round_trip_through_edit_file(
 ):
     """A UI can send a file's lights back to edit_file without converting them."""
     hello = device.file("hello.mp3")
-    hello.lights[0] = Light(effect_type=2, effect_speed=255, brightness=10)
+    hello.lights[0] = Light(effect_mode=2, effect_speed=255, brightness=10)
     client = await hass_ws_client(hass)
     result = await ws_list(client, refresh=True)
     listed = next(f for f in result["files"] if f["name"] == "hello.mp3")
@@ -185,7 +185,7 @@ async def test_edit_file_sets_an_old_slow_speed_to_the_slowest(
     hass, setup_integration, device
 ):
     """A file slower than the app's slowest shows as 0; 0 writes the app's 10."""
-    device.file("hello.mp3").lights[0] = Light(effect_type=3, effect_speed=200)
+    device.file("hello.mp3").lights[0] = Light(effect_mode=3, effect_speed=200)
 
     await action(
         hass,

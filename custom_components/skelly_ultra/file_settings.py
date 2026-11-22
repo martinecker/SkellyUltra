@@ -40,7 +40,7 @@ FILE_SETTING_WRITE_DELAY = 0.04
 
 # Light effect type the device uses for a steady light; effect speed has no
 # effect in it.
-STATIC_EFFECT_TYPE = 1
+STATIC_EFFECT_MODE = 1
 
 
 @dataclass
@@ -48,7 +48,7 @@ class LightSettings:
     """Settings of one light channel of a file. None means unchanged."""
 
     brightness: int | None = None
-    effect_type: int | None = None
+    effect_mode: int | None = None
     effect_speed: int | None = None  # device scale
     rgb: tuple[int, int, int] | None = None
     color_cycle: int | None = None
@@ -93,9 +93,9 @@ def settings_from_file_info(
         light = file_info.lights[channel]
         lights[channel] = LightSettings(
             brightness=light.brightness,
-            effect_type=light.effect_type,
+            effect_mode=light.effect_mode,
             effect_speed=(
-                light.effect_speed if light.effect_type != STATIC_EFFECT_TYPE else None
+                light.effect_speed if light.effect_mode != STATIC_EFFECT_MODE else None
             ),
             rgb=tuple(light.rgb),
             color_cycle=light.color_cycle,
@@ -181,9 +181,9 @@ async def _async_apply(
                     channel, light.brightness, cluster, filename
                 )
             )
-        if light.effect_type is not None:
+        if light.effect_mode is not None:
             await paced(
-                client.set_light_mode(channel, light.effect_type, cluster, filename)
+                client.set_light_mode(channel, light.effect_mode, cluster, filename)
             )
         if light.effect_speed is not None:
             await paced(
@@ -198,7 +198,7 @@ async def _async_apply(
             )
 
 
-LIGHT_ATTRS = ("effect_type", "brightness", "rgb", "color_cycle", "effect_speed")
+LIGHT_ATTRS = ("effect_mode", "brightness", "rgb", "color_cycle", "effect_speed")
 
 
 def _full_lighting(
@@ -230,13 +230,13 @@ def _full_lighting(
         )
         if (
             any(value is None for value in merged.values())
-            or merged["effect_type"] not in (1, 2, 3)
+            or merged["effect_mode"] not in (1, 2, 3)
             or merged["color_cycle"] not in (0, 1)
         ):
             return None
         lights.append(
             parser.LightInfo(
-                effect_type=merged["effect_type"],
+                effect_mode=merged["effect_mode"],
                 brightness=merged["brightness"],
                 rgb=tuple(merged["rgb"]),
                 color_cycle=merged["color_cycle"],
@@ -261,7 +261,7 @@ def file_lighting_state(
         lights={
             channel: LightSettings(
                 brightness=light.brightness,
-                effect_type=light.effect_type,
+                effect_mode=light.effect_mode,
                 effect_speed=light.effect_speed,
                 rgb=tuple(light.rgb),
                 color_cycle=light.color_cycle,
@@ -307,11 +307,11 @@ def live_light_settings(
             continue
         light = cached_lights[channel]
         rgb = light.get("rgb")
-        effect_type = light.get("effect_type")
+        effect_mode = light.get("effect_mode")
         lights[channel] = LightSettings(
             brightness=light.get("brightness"),
             # The device can report 0, which isn't a mode it accepts
-            effect_type=effect_type if effect_type in (1, 2, 3) else None,
+            effect_mode=effect_mode if effect_mode in (1, 2, 3) else None,
             # Sent for static lights too, so the speed HA shows survives a
             # later change to another effect.
             effect_speed=light.get("effect_speed"),
@@ -406,7 +406,7 @@ def diff_file_settings(current: FileSettings, wanted: FileSettings) -> FileSetti
     for channel, want in wanted.lights.items():
         have = current.lights.get(channel, LightSettings())
         change = LightSettings()
-        for attr in ("brightness", "effect_type", "effect_speed"):
+        for attr in ("brightness", "effect_mode", "effect_speed"):
             value = getattr(want, attr)
             if value is not None and value != getattr(have, attr):
                 setattr(change, attr, value)
@@ -522,7 +522,7 @@ def settings_from_edit_request(profile: dict, data: dict[str, Any]) -> FileSetti
                 light["brightness"], 0, 255, f"Light channel {channel} brightness"
             )
         if light.get("effect_mode") is not None:
-            entry.effect_type = _light_mode_number(
+            entry.effect_mode = _light_mode_number(
                 profile, light["effect_mode"], channel
             )
         if light.get("effect_speed") is not None:

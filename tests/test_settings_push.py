@@ -71,7 +71,7 @@ def change_device_while_away(device) -> None:
     device.eye_icon = 5
     device.lights[0].rgb = (0, 0, 255)
     device.lights[0].brightness = 10
-    device.lights[1].effect_type = 3
+    device.lights[1].effect_mode = 3
     device.lights[1].effect_speed = 100
 
 
@@ -80,7 +80,7 @@ def assert_initial_settings(device) -> None:
     assert device.eye_icon == 1
     assert device.lights[0].rgb == (255, 0, 0)
     assert device.lights[0].brightness == 255
-    assert device.lights[1].effect_type == 1
+    assert device.lights[1].effect_mode == 1
     assert device.lights[1].effect_speed == 0
 
 
@@ -421,7 +421,7 @@ async def test_12ft_skelly_gets_its_one_light_channel(hass, mock_ble):
         assert [w[2] for w in writes(device, tag)] == [0]
     assert len(writes(device, EYE)) == 1
     assert device.lights[0].rgb == (255, 0, 0)
-    assert device.lights[1].effect_type == 3  # not the 12ft's, left alone
+    assert device.lights[1].effect_mode == 3  # not the 12ft's, left alone
     assert device.volume == 50
 
 
@@ -573,10 +573,10 @@ async def test_live_push_skips_light_modes_the_device_rejects():
     profile = next(iter(DEVICE_PROFILES.values()))
     channels = [light["channel"] for light in profile["lights"]]
     lights = [
-        {"rgb": (1, 2, 3), "brightness": 9, "effect_type": 0, "color_cycle": 0}
+        {"rgb": (1, 2, 3), "brightness": 9, "effect_mode": 0, "color_cycle": 0}
         for _ in range(max(channels) + 1)
     ]
-    lights[channels[0]]["effect_type"] = 2
+    lights[channels[0]]["effect_mode"] = 2
     client = Recorder()
     await async_push_live_settings(client, profile, {"lights": lights})
     assert client.modes == [(channels[0], 2)]

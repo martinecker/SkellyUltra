@@ -127,27 +127,27 @@ class SkellyEffectModeSelect(SkellyCoordinatorEntity, SelectEntity):
     @property
     def current_option(self) -> str | None:
         """Return the currently selected option, if any."""
-        effect_type = self.light_data(self.channel).get("effect_type")
-        if effect_type and 1 <= effect_type <= len(self.options):
-            return self.options[effect_type - 1]
+        effect_mode = self.light_data(self.channel).get("effect_mode")
+        if effect_mode and 1 <= effect_mode <= len(self.options):
+            return self.options[effect_mode - 1]
         return None
 
     async def async_select_option(self, option: str) -> None:
         """Send the effect mode."""
         try:
-            effect_type = self.options.index(option) + 1
+            effect_mode = self.options.index(option) + 1
         except ValueError:
             raise ServiceValidationError(f"Unknown effect mode: {option}") from None
 
         await self._async_command(
             self.coordinator.adapter.client.set_light_mode(
-                channel=self.channel, mode=effect_type
+                channel=self.channel, mode=effect_mode
             ),
             "Couldn't set the effect mode",
             partial(
                 self.coordinator.async_update_light,
                 self.channel,
-                effect_type=effect_type,
+                effect_mode=effect_mode,
             ),
         )
 

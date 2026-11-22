@@ -37,7 +37,7 @@ async def test_entities_show_device_state(hass: HomeAssistant, mock_ble, config_
     device.eye_icon = 10
     device.action = 0x01 | 0x04  # head + torso
     device.lights[1] = Light(
-        effect_type=3, brightness=128, rgb=(0, 255, 0), effect_speed=3
+        effect_mode=3, brightness=128, rgb=(0, 255, 0), effect_speed=3
     )
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
@@ -132,7 +132,7 @@ async def test_light_effect_mode_and_speed(hass, setup_integration, device):
         entity_id(hass, entry, "select", "effect_mode_0"),
         option="Strobe",
     )
-    assert device.lights[0].effect_type == 2
+    assert device.lights[0].effect_mode == 2
     await call(
         hass,
         "number",
@@ -160,7 +160,7 @@ async def test_effect_speed_outside_the_app_range(
     hass, config_entry, mock_ble, device_speed, shown
 ):
     """The UI runs 0-10 like the app; slower device speeds show as 0."""
-    mock_ble.lights[0] = Light(effect_type=3, effect_speed=device_speed)
+    mock_ble.lights[0] = Light(effect_mode=3, effect_speed=device_speed)
     assert await hass.config_entries.async_setup(config_entry.entry_id)
     await hass.async_block_till_done()
     state = hass.states.get(entity_id(hass, config_entry, "number", "effect_speed_0"))
