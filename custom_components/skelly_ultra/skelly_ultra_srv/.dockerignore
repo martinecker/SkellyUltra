@@ -1,41 +1,40 @@
 # Python
-
-**pycache**/
-_.py[cod]
-_$py.class
-\*.so
+__pycache__/
+*.py[cod]
+*.so
 .Python
+.pytest_cache/
+.ruff_cache/
 
 # Virtual environments
-
 venv/
+.venv/
 env/
 ENV/
 
 # IDE
-
 .vscode/
 .idea/
-_.swp
-_.swo
+*.swp
+*.swo
 
-# Documentation (already in image)
-
-\*.md
+# Docs and container files, not needed in the image
+*.md
+Dockerfile
+docker-compose.yml
+.dockerignore
+skelly-ultra-server.service
 
 # Git
-
 .git/
 .gitignore
 
-# Test files
-
-test\__.py
-_\_test.py
+# Tests
+test_*.py
+*_test.py
 tests/
 
 # Build artifacts
-
 build/
 dist/
-\*.egg-info/
+*.egg-info/

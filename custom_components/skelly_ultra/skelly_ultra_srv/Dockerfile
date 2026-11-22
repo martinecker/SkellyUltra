@@ -1,60 +1,52 @@
 # Skelly Ultra REST Server Docker Image
-# Provides Bluetooth Classic audio playback support for Home Assistant integration
+# Provides Bluetooth Classic audio playback and the BLE proxy for the Home
+# Assistant integration
 
 # Trixie for PipeWire 1.4: bookworm's pw-cat 0.3.65 has no --raw, which the
 # silence keep-alive needs
 FROM python:3.13-slim-trixie
 
-# Install system dependencies for Bluetooth, audio, and D-Bus
+# Only client tools: Bluetooth and PipeWire themselves run on the host, the
+# container talks to them through the mounted D-Bus and PipeWire sockets.
+# - bluez: bluetoothctl (bleak checks the BlueZ version with it)
+# - pipewire-bin: pw-play, pw-cat (keep-alive) and pw-dump (finding a
+#   Skelly's sink)
+# - wireplumber: wpctl (setting a Skelly's sink volume)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    # Bluetooth tools and libraries
     bluez \
-    bluetooth \
-    # Audio processing and streaming
-    pipewire \
-    pipewire-pulse \
-    pulseaudio-utils \
+    pipewire-bin \
     wireplumber \
-    libspa-0.2-bluetooth \
-    # D-Bus for automated pairing
-    dbus \
-    dbus-x11 \
-    # Audio format support
-    ffmpeg \
-    # Utilities
-    procps \
     && rm -rf /var/lib/apt/lists/*
 
-# Create working directory
 WORKDIR /app
 
-# Copy package configuration and install Python dependencies
+# Dependencies first, so a code change doesn't reinstall them. pyproject.toml
+# installs no code of its own (the package is run from /app, see CMD).
 COPY pyproject.toml .
+RUN pip install --no-cache-dir .
+
 COPY . ./skelly_ultra_srv
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -e .
-
-# Expose REST API port
 EXPOSE 8765
 
-# Set up environment for D-Bus system bus access
+# D-Bus system bus of the host (mounted), for BlueZ
 ENV DBUS_SYSTEM_BUS_ADDRESS=unix:path=/var/run/dbus/system_bus_socket
+# Log lines show up in `docker logs` right away
+ENV PYTHONUNBUFFERED=1
 
-# Create directory for runtime files
-RUN mkdir -p /tmp/skelly_audio
-
-# Note: This container must be run with --privileged flag and host network
-# to access Bluetooth hardware and D-Bus system bus
+# Note: This container must be run with --privileged and host network to
+# reach the Bluetooth hardware, plus the host's D-Bus and PipeWire sockets
+# (see docker-compose.yml)
 #
-# Example run command:
+# Example run command (replace 1000 with your user id, `id -u`):
 # docker run -d \
 #   --name skelly-ultra-server \
 #   --privileged \
 #   --network host \
 #   -v /var/run/dbus:/var/run/dbus \
 #   -v /run/dbus:/run/dbus \
+#   -v /run/user/1000/pipewire-0:/run/user/0/pipewire-0 \
+#   -e XDG_RUNTIME_DIR=/run/user/0 \
 #   skelly-ultra-server
 
-# Start the server
 CMD ["python3", "-m", "skelly_ultra_srv.server"]
