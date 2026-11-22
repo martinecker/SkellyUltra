@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
+import functools
 import json
 import logging
 import os
@@ -10,6 +12,7 @@ from pathlib import Path
 import re
 import shutil
 import tempfile
+from typing import Any, Literal
 
 from aiohttp import web
 
@@ -46,6 +49,120 @@ async def cors_middleware(request, handler):
     response.headers["Access-Control-Max-Age"] = "3600"
 
     return response
+
+
+class RequestError(Exception):
+    """A request the server refuses; answered with a JSON error body."""
+
+    def __init__(self, error: str, status: int = 400) -> None:
+        """Store the error message and the HTTP status to answer with."""
+        super().__init__(error)
+        self.error = error
+        self.status = status
+
+
+async def _read_json_object(request: web.Request, *, optional: bool) -> dict:
+    """Return the request's JSON body, which must be an object.
+
+    An optional body that is missing reads as {}.
+    """
+    if optional and not request.body_exists:
+        return {}
+    try:
+        data = await request.json()
+    except ValueError:
+        raise RequestError("Invalid JSON") from None
+    if not isinstance(data, dict):
+        raise RequestError("The JSON body must be an object")
+    return data
+
+
+def json_endpoint(
+    name: str,
+    *,
+    body: Literal["json", "optional", "none"] = "json",
+    runtime_status: Callable[[str], int] | None = None,
+    runtime_log_level: int = logging.WARNING,
+    error_fields: Callable[[web.Request], dict] | None = None,
+) -> Callable[
+    [Callable[[Any, web.Request, dict | None], Awaitable[dict]]],
+    Callable[[Any, web.Request], Awaitable[web.Response]],
+]:
+    """Turn `handler(self, request, data) -> dict` into an aiohttp handler.
+
+    The wrapper reads the JSON body (`body="json"`, or `"optional"` for an
+    empty body as {}; `"none"` passes None and logs the query instead), logs
+    request and response, and answers the returned dict with status 200.
+    Errors become {"success": false, "error": ...} plus `error_fields`:
+    RequestError with its status, aiohttp HTTPException (e.g. a body over
+    1 MB) with its status, ValueError 400, RuntimeError 400 or
+    `runtime_status(message)` (logged at `runtime_log_level`), anything
+    else 500 (logged with its traceback).
+    """
+
+    def decorate(
+        handler: Callable[[Any, web.Request, dict | None], Awaitable[dict]],
+    ) -> Callable[[Any, web.Request], Awaitable[web.Response]]:
+        @functools.wraps(handler)
+        async def wrapper(
+            self: SkellyUltraServer, request: web.Request
+        ) -> web.Response:
+            def error(message: str, status: int) -> web.Response:
+                extra = error_fields(request) if error_fields else None
+                return self._json_error(name, message, status, extra=extra)
+
+            try:
+                if body == "none":
+                    data = None
+                    self._log_request(name, dict(request.query))
+                else:
+                    data = await _read_json_object(request, optional=body == "optional")
+                    self._log_request(name, data)
+                response_data = await handler(self, request, data)
+            except RequestError as exc:
+                return error(exc.error, exc.status)
+            except web.HTTPException as exc:
+                return error(exc.reason, exc.status)
+            except ValueError as exc:
+                return error(str(exc), 400)
+            except RuntimeError as exc:
+                _LOGGER.log(runtime_log_level, "%s failed: %s", name, exc)
+                status = runtime_status(str(exc)) if runtime_status else 400
+                return error(str(exc), status)
+            except Exception as exc:
+                _LOGGER.exception("Unexpected error in %s", name)
+                return error(str(exc), 500)
+            self._log_response(name, response_data)
+            return web.json_response(response_data)
+
+        return wrapper
+
+    return decorate
+
+
+def _pairing_error_status(error: str) -> int:
+    """Map a pair_and_trust RuntimeError message to an HTTP status code.
+
+    RuntimeError from bt_manager.pair_and_trust_by_* contains one of:
+    - Device not found
+    - D-Bus not available
+    - Not running as root (and device not paired)
+    - Pairing failed
+    """
+    if "root privileges" in error or "not paired" in error.lower():
+        return 403  # Forbidden
+    if "not available" in error or "not found" in error:
+        return 503  # Service Unavailable
+    return 400  # Bad Request
+
+
+def _notifications_error_fields(request: web.Request) -> dict:
+    """Fields an error answer of /ble/notifications carries besides the error."""
+    try:
+        since = int(request.query.get("since", 0))
+    except ValueError:
+        since = 0
+    return {"notifications": [], "next_sequence": since, "has_more": False}
 
 
 class SkellyUltraServer:
@@ -272,22 +389,6 @@ class SkellyUltraServer:
         return None, "session_id required when multiple sessions exist"
 
     @staticmethod
-    def _pairing_error_status(error_str: str) -> int:
-        """Map a pair_and_trust RuntimeError message to an HTTP status code.
-
-        RuntimeError from bt_manager.pair_and_trust_by_* contains one of:
-        - Device not found
-        - D-Bus not available
-        - Not running as root (and device not paired)
-        - Pairing failed
-        """
-        if "root privileges" in error_str or "not paired" in error_str.lower():
-            return 403  # Forbidden
-        if "not available" in error_str or "not found" in error_str:
-            return 503  # Service Unavailable
-        return 400  # Bad Request
-
-    @staticmethod
     def _serialize_device_info(device: DeviceInfo | None) -> dict[str, str | None]:
         """Return a JSON-friendly representation of a DeviceInfo."""
 
@@ -297,6 +398,17 @@ class SkellyUltraServer:
             "adapter_path": device.adapter_path if device else None,
             "pipewire_node": device.pipewire_node if device else None,
         }
+
+    def _resolve_device_name(self, device_name: str) -> str:
+        """Return the MAC of the connected device with this name.
+
+        Raises RequestError (404) when no connected device has the name.
+        """
+        device = self.bt_manager.get_device_by_name(device_name)
+        if not device:
+            raise RequestError(f"Device '{device_name}' not found", 404)
+        _LOGGER.info("Found device %s with MAC: %s", device_name, device.mac)
+        return device.mac
 
     async def _disconnect_targets(self, macs: list[str]) -> None:
         """Best-effort disconnect for targets after playback failure."""
@@ -445,9 +557,7 @@ class SkellyUltraServer:
         self.app.router.add_post("/ble/disconnect", self.handle_ble_disconnect)
         self.app.router.add_get("/ble/sessions", self.handle_ble_sessions)
 
-    async def _handle_connect(
-        self, request: web.Request, *, by_name: bool
-    ) -> web.Response:
+    async def _connect(self, data: dict, *, by_name: bool, endpoint: str) -> dict:
         """Shared implementation for connect_by_name and connect_by_mac.
 
         The only real differences between the two endpoints are which field
@@ -455,82 +565,65 @@ class SkellyUltraServer:
         whether a fallback device_name is available for the response when no
         device_info is found yet.
         """
-        endpoint = "connect_by_name" if by_name else "connect_by_mac"
-        try:
-            data = await request.json()
-            self._log_request(endpoint, data)
+        pin = data.get("pin", "1234")
+        # The Skelly's BLE address: its live link goes on the same adapter
+        ble_address = data.get("ble_address")
+        preferred_adapter = self._preferred_live_adapter(ble_address)
 
-            pin = data.get("pin", "1234")
-            # The Skelly's BLE address: its live link goes on the same adapter
-            ble_address = data.get("ble_address")
-            preferred_adapter = self._preferred_live_adapter(ble_address)
+        if by_name:
+            device_name = data.get("device_name")
+            if not device_name:
+                raise RequestError("device_name is required")
+            _LOGGER.info("Received %s request for: %s", endpoint, device_name)
+        else:
+            mac = data.get("mac")
+            if not mac:
+                raise RequestError("mac is required")
+            _LOGGER.info("Received %s request for: %s", endpoint, mac)
+            device_name = None
 
+        async def connect() -> tuple[bool, str | None]:
             if by_name:
-                device_name = data.get("device_name")
-                if not device_name:
-                    return self._json_error(endpoint, "device_name is required", 400)
-                _LOGGER.info("Received %s request for: %s", endpoint, device_name)
-            else:
-                mac = data.get("mac")
-                if not mac:
-                    return self._json_error(endpoint, "mac is required", 400)
-                _LOGGER.info("Received %s request for: %s", endpoint, mac)
-                device_name = None
-
-            async def connect() -> tuple[bool, str | None]:
-                if by_name:
-                    return await self.bt_manager.connect_by_name(
-                        device_name, pin, preferred_adapter=preferred_adapter
-                    )
-                connected = await self.bt_manager.connect_by_mac(
-                    mac, pin, preferred_adapter=preferred_adapter
+                return await self.bt_manager.connect_by_name(
+                    device_name, pin, preferred_adapter=preferred_adapter
                 )
-                return connected, mac
-
-            try:
-                success, mac = await connect()
-            except StaleBondError as exc:
-                # The device forgot the pairing: pair it again once, on the
-                # same adapter, and retry. A second stale bond fails the call.
-                _LOGGER.warning("%s: %s; pairing it again", endpoint, exc)
-                await self._repair_stale_bond(exc, pin)
-                success, mac = await connect()
-            if success:
-                self._remember_live_address(ble_address, mac)
-
-            device_info = self.bt_manager.get_device_by_mac(mac) if mac else None
-            if success and mac:
-                node = device_info.pipewire_node if device_info else None
-                task = asyncio.create_task(self._set_sink_volume_when_ready(mac))
-                self._volume_tasks.add(task)
-                task.add_done_callback(self._volume_tasks.discard)
-                # A keep-alive left from before a drop may be stuck on the old sink
-                await self.audio_player.stop_keepalive(mac)
-                await self.audio_player.start_keepalive(mac, node)
-            adapter_path = (
-                device_info.adapter_path
-                if device_info
-                else self.bt_manager.get_device_adapter_path(mac)
+            connected = await self.bt_manager.connect_by_mac(
+                mac, pin, preferred_adapter=preferred_adapter
             )
+            return connected, mac
 
-            response_data = {
-                "success": success,
-                "device_name": device_info.name if device_info else device_name,
-                "mac": mac,
-                "adapter_path": adapter_path,
-            }
-            self._log_response(endpoint, response_data)
-            return web.json_response(response_data)
+        try:
+            success, mac = await connect()
+        except StaleBondError as exc:
+            # The device forgot the pairing: pair it again once, on the
+            # same adapter, and retry. A second stale bond fails the call.
+            _LOGGER.warning("%s: %s; pairing it again", endpoint, exc)
+            await self._repair_stale_bond(exc, pin)
+            success, mac = await connect()
+        if success:
+            self._remember_live_address(ble_address, mac)
 
-        except ValueError:
-            return self._json_error(endpoint, "Invalid JSON", 400)
-        except RuntimeError as exc:
-            # RuntimeError contains the specific error message from bluetooth_manager
-            _LOGGER.warning("%s failed: %s", endpoint, exc)
-            return self._json_error(endpoint, str(exc), 400)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in %s", endpoint)
-            return self._json_error(endpoint, str(exc), 500)
+        device_info = self.bt_manager.get_device_by_mac(mac) if mac else None
+        if success and mac:
+            node = device_info.pipewire_node if device_info else None
+            task = asyncio.create_task(self._set_sink_volume_when_ready(mac))
+            self._volume_tasks.add(task)
+            task.add_done_callback(self._volume_tasks.discard)
+            # A keep-alive left from before a drop may be stuck on the old sink
+            await self.audio_player.stop_keepalive(mac)
+            await self.audio_player.start_keepalive(mac, node)
+        adapter_path = (
+            device_info.adapter_path
+            if device_info
+            else self.bt_manager.get_device_adapter_path(mac)
+        )
+
+        return {
+            "success": success,
+            "device_name": device_info.name if device_info else device_name,
+            "mac": mac,
+            "adapter_path": adapter_path,
+        }
 
     async def _repair_stale_bond(self, exc: StaleBondError, pin: str) -> None:
         """Remove a stale bond and pair the device again on the same adapter."""
@@ -545,7 +638,8 @@ class SkellyUltraServer:
         finally:
             await self.ble_manager.resume_scanning()
 
-    async def handle_connect_by_name(self, request: web.Request) -> web.Response:
+    @json_endpoint("connect_by_name")
+    async def handle_connect_by_name(self, request: web.Request, data: dict) -> dict:
         """Handle POST /connect_by_name endpoint.
 
         Expected JSON body:
@@ -563,9 +657,10 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        return await self._handle_connect(request, by_name=True)
+        return await self._connect(data, by_name=True, endpoint="connect_by_name")
 
-    async def handle_connect_by_mac(self, request: web.Request) -> web.Response:
+    @json_endpoint("connect_by_mac")
+    async def handle_connect_by_mac(self, request: web.Request, data: dict) -> dict:
         """Handle POST /classic/connect_by_mac endpoint.
 
         Expected JSON body:
@@ -583,106 +678,81 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        return await self._handle_connect(request, by_name=False)
+        return await self._connect(data, by_name=False, endpoint="connect_by_mac")
 
-    async def _handle_pair_and_trust(
-        self, request: web.Request, *, by_name: bool
-    ) -> web.Response:
+    async def _pair_and_trust(
+        self, data: dict, *, by_name: bool, endpoint: str
+    ) -> dict:
         """Shared implementation for pair_and_trust_by_name and pair_and_trust_by_mac.
 
         Uses D-Bus agent to automatically pair and trust a Bluetooth device.
         Requires root privileges to register D-Bus agent.
         """
-        endpoint = "pair_and_trust_by_name" if by_name else "pair_and_trust_by_mac"
+        pin = check_pin(data.get("pin", "1234"))
+        # Goes on to a pairing subprocess that runs as root
+        timeout = check_timeout(data.get("timeout", 30.0))
+        adapter_path = data.get("adapter_path")
+        if adapter_path is not None:
+            adapter_path = check_adapter_path(adapter_path)
+        # The Skelly's BLE address: its live link goes on the same adapter
+        ble_address = data.get("ble_address")
+
+        if by_name:
+            device_name = data.get("device_name")
+            if not device_name:
+                raise RequestError("device_name is required")
+        else:
+            mac = data.get("mac")
+            if not mac:
+                raise RequestError("mac is required")
+            mac = check_mac(mac)
+
+        # Pairing discovers on a D-Bus connection of its own (or in a sudo
+        # subprocess), so keep the BLE scanner's discovery calls out of
+        # its way (see bluez_discovery)
+        preferred_adapter = self._preferred_live_adapter(ble_address)
         try:
-            data = await request.json()
-            self._log_request(endpoint, data)
-
-            try:
-                pin = check_pin(data.get("pin", "1234"))
-                # Goes on to a pairing subprocess that runs as root
-                timeout = check_timeout(data.get("timeout", 30.0))
-                adapter_path = data.get("adapter_path")
-                if adapter_path is not None:
-                    adapter_path = check_adapter_path(adapter_path)
-            except ValueError as exc:
-                return self._json_error(endpoint, str(exc), 400)
-            # The Skelly's BLE address: its live link goes on the same adapter
-            ble_address = data.get("ble_address")
-
+            await self.ble_manager.pause_scanning()
             if by_name:
-                device_name = data.get("device_name")
-                if not device_name:
-                    return self._json_error(endpoint, "device_name is required", 400)
+                _LOGGER.info("Received %s request for: %s", endpoint, device_name)
+                success, mac = await self.bt_manager.pair_and_trust_by_name(
+                    device_name,
+                    pin,
+                    timeout,
+                    adapter_path=adapter_path,
+                    preferred_adapter=preferred_adapter,
+                )
             else:
-                mac = data.get("mac")
-                if not mac:
-                    return self._json_error(endpoint, "mac is required", 400)
-                try:
-                    mac = check_mac(mac)
-                except ValueError as exc:
-                    return self._json_error(endpoint, str(exc), 400)
+                _LOGGER.info("Received %s request for: %s", endpoint, mac)
+                success = await self.bt_manager.pair_and_trust_by_mac(
+                    mac,
+                    pin,
+                    timeout,
+                    adapter_path=adapter_path,
+                    preferred_adapter=preferred_adapter,
+                )
+        finally:
+            await self.ble_manager.resume_scanning()
+        if success:
+            self._remember_live_address(ble_address, mac)
 
-            # Pairing discovers on a D-Bus connection of its own (or in a sudo
-            # subprocess), so keep the BLE scanner's discovery calls out of
-            # its way (see bluez_discovery)
-            preferred_adapter = self._preferred_live_adapter(ble_address)
-            try:
-                await self.ble_manager.pause_scanning()
-                if by_name:
-                    _LOGGER.info("Received %s request for: %s", endpoint, device_name)
-                    success, mac = await self.bt_manager.pair_and_trust_by_name(
-                        device_name,
-                        pin,
-                        timeout,
-                        adapter_path=adapter_path,
-                        preferred_adapter=preferred_adapter,
-                    )
-                else:
-                    _LOGGER.info("Received %s request for: %s", endpoint, mac)
-                    success = await self.bt_manager.pair_and_trust_by_mac(
-                        mac,
-                        pin,
-                        timeout,
-                        adapter_path=adapter_path,
-                        preferred_adapter=preferred_adapter,
-                    )
-            finally:
-                await self.ble_manager.resume_scanning()
-            if success:
-                self._remember_live_address(ble_address, mac)
+        mapped_adapter = self.bt_manager.get_device_adapter_path(mac)
 
-            mapped_adapter = self.bt_manager.get_device_adapter_path(mac)
+        response_data = {
+            "success": success,
+            "paired": success,
+            "trusted": success,
+        }
+        if by_name:
+            response_data["device_name"] = device_name
+        response_data["mac"] = mac
+        response_data["adapter_path"] = mapped_adapter
+        return response_data
 
-            response_data = {
-                "success": success,
-                "paired": success,
-                "trusted": success,
-            }
-            if by_name:
-                response_data["device_name"] = device_name
-            response_data["mac"] = mac
-            response_data["adapter_path"] = mapped_adapter
-            self._log_response(endpoint, response_data)
-            return web.json_response(response_data)
-
-        except ValueError:
-            return self._json_error(endpoint, "Invalid JSON", 400)
-        except RuntimeError as exc:
-            # RuntimeError contains specific error messages:
-            # - Device not found (by_name only)
-            # - D-Bus not available
-            # - Not running as root (and device not paired)
-            # - Pairing failed
-            _LOGGER.warning("%s failed: %s", endpoint, exc)
-            error_str = str(exc)
-            status_code = self._pairing_error_status(error_str)
-            return self._json_error(endpoint, error_str, status_code)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in %s", endpoint)
-            return self._json_error(endpoint, str(exc), 500)
-
-    async def handle_pair_and_trust_by_name(self, request: web.Request) -> web.Response:
+    @json_endpoint("pair_and_trust_by_name", runtime_status=_pairing_error_status)
+    async def handle_pair_and_trust_by_name(
+        self, request: web.Request, data: dict
+    ) -> dict:
         """Handle POST /classic/pair_and_trust_by_name endpoint.
 
         Uses D-Bus agent to automatically pair and trust a Bluetooth device by name.
@@ -707,9 +777,14 @@ class SkellyUltraServer:
             "adapter_path": "/org/bluez/hci0"
         }
         """
-        return await self._handle_pair_and_trust(request, by_name=True)
+        return await self._pair_and_trust(
+            data, by_name=True, endpoint="pair_and_trust_by_name"
+        )
 
-    async def handle_pair_and_trust_by_mac(self, request: web.Request) -> web.Response:
+    @json_endpoint("pair_and_trust_by_mac", runtime_status=_pairing_error_status)
+    async def handle_pair_and_trust_by_mac(
+        self, request: web.Request, data: dict
+    ) -> dict:
         """Handle POST /classic/pair_and_trust_by_mac endpoint.
 
         Uses D-Bus agent to automatically pair and trust a Bluetooth device by MAC.
@@ -733,9 +808,12 @@ class SkellyUltraServer:
             "adapter_path": "/org/bluez/hci0"
         }
         """
-        return await self._handle_pair_and_trust(request, by_name=False)
+        return await self._pair_and_trust(
+            data, by_name=False, endpoint="pair_and_trust_by_mac"
+        )
 
-    async def handle_get_name(self, request: web.Request) -> web.Response:
+    @json_endpoint("get_name", body="none")
+    async def handle_get_name(self, request: web.Request, data: None) -> dict:
         """Handle GET /classic/name endpoint.
 
         Returns names of all connected devices or a specific device.
@@ -754,31 +832,10 @@ class SkellyUltraServer:
             "count": 1
         }
         """
-        mac = request.query.get("mac")
-        query_params = {"mac": mac} if mac else {}
-        self._log_request("get_name", query_params)
+        return self._lookup_connected(request.query.get("mac"), by_name=False)
 
-        if mac:
-            device = self.bt_manager.get_device_by_mac(mac)
-            response_data = {
-                "device_name": device.name if device else None,
-                "mac": mac,
-                "connected": device is not None,
-                "adapter_path": device.adapter_path if device else None,
-            }
-            self._log_response("get_name", response_data)
-            return web.json_response(response_data)
-
-        # Return all connected devices
-        devices = self.bt_manager.get_connected_devices()
-        response_data = {
-            "devices": [self._serialize_device_info(dev) for dev in devices.values()],
-            "count": len(devices),
-        }
-        self._log_response("get_name", response_data)
-        return web.json_response(response_data)
-
-    async def handle_get_mac(self, request: web.Request) -> web.Response:
+    @json_endpoint("get_mac", body="none")
+    async def handle_get_mac(self, request: web.Request, data: None) -> dict:
         """Handle GET /classic/mac endpoint.
 
         Returns MAC addresses of all connected devices or search by name.
@@ -797,31 +854,37 @@ class SkellyUltraServer:
             "count": 1
         }
         """
-        name = request.query.get("name")
-        query_params = {"name": name} if name else {}
-        self._log_request("get_mac", query_params)
+        return self._lookup_connected(request.query.get("name"), by_name=True)
 
-        if name:
-            device = self.bt_manager.get_device_by_name(name)
-            response_data = {
-                "mac": device.mac if device else None,
-                "device_name": name,
-                "connected": device is not None,
-                "adapter_path": device.adapter_path if device else None,
+    def _lookup_connected(self, key: str | None, *, by_name: bool) -> dict:
+        """Answer /classic/name and /classic/mac.
+
+        With a key (a MAC for /classic/name, a name for /classic/mac), look
+        up that connected device; without one, list all connected devices.
+        """
+        if not key:
+            devices = self.bt_manager.get_connected_devices()
+            return {
+                "devices": [
+                    self._serialize_device_info(dev) for dev in devices.values()
+                ],
+                "count": len(devices),
             }
-            self._log_response("get_mac", response_data)
-            return web.json_response(response_data)
-
-        # Return all connected devices
-        devices = self.bt_manager.get_connected_devices()
-        response_data = {
-            "devices": [self._serialize_device_info(dev) for dev in devices.values()],
-            "count": len(devices),
+        if by_name:
+            device = self.bt_manager.get_device_by_name(key)
+            device_name, mac = key, device.mac if device else None
+        else:
+            device = self.bt_manager.get_device_by_mac(key)
+            device_name, mac = device.name if device else None, key
+        return {
+            "device_name": device_name,
+            "mac": mac,
+            "connected": device is not None,
+            "adapter_path": device.adapter_path if device else None,
         }
-        self._log_response("get_mac", response_data)
-        return web.json_response(response_data)
 
-    async def handle_play(self, request: web.Request) -> web.Response:
+    @json_endpoint("play", body="none")
+    async def handle_play(self, request: web.Request, data: None) -> dict:
         """Handle POST /classic/play endpoint with file upload.
 
         Expected multipart/form-data with:
@@ -840,6 +903,8 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
+        if not request.content_type.startswith("multipart/"):
+            raise RequestError("Expected a multipart/form-data upload")
         file_path: Path | None = None
         try:
             reader = await request.multipart()
@@ -855,9 +920,7 @@ class SkellyUltraServer:
             async for part in reader:
                 if part.name == "file":
                     if file_path is not None:
-                        return self._json_error(
-                            "play", "Only one file can be uploaded per request", 400
-                        )
+                        raise RequestError("Only one file can be uploaded per request")
                     # Stream the uploaded file to disk in chunks instead of
                     # holding it in memory. Each upload gets a unique name, so
                     # a new upload never overwrites a file that is still
@@ -880,8 +943,7 @@ class SkellyUltraServer:
                                 break
                             file.write(chunk)
                     if too_large:
-                        return self._json_error(
-                            "play",
+                        raise RequestError(
                             f"Uploaded file is larger than the "
                             f"{MAX_UPLOAD_SIZE // (1024 * 1024)} MB limit",
                             413,
@@ -889,21 +951,13 @@ class SkellyUltraServer:
                 elif part.name == "mac":
                     target = (await part.read()).decode()
                 elif part.name == "device_name":
-                    device_name = (await part.read()).decode()
-                    # Find device by name
-                    device = self.bt_manager.get_device_by_name(device_name)
-                    if device:
-                        target = device.mac
-                        _LOGGER.info(
-                            "Found device %s with MAC: %s", device_name, target
-                        )
-                    else:
-                        return self._json_error(
-                            "play", f"Device '{device_name}' not found", 404
-                        )
+                    target = self._resolve_device_name((await part.read()).decode())
                 elif part.name == "macs":
                     macs_str = (await part.read()).decode()
-                    targets = json.loads(macs_str)
+                    try:
+                        targets = json.loads(macs_str)
+                    except ValueError as exc:
+                        raise RequestError(f"Invalid data: {exc}") from None
                 elif part.name == "all":
                     all_str = (await part.read()).decode()
                     play_all = all_str.lower() == "true"
@@ -919,7 +973,7 @@ class SkellyUltraServer:
             self._log_request("play", request_data)
 
             if file_path is None or file_size == 0:
-                return self._json_error("play", "No file uploaded", 400)
+                raise RequestError("No file uploaded")
 
             _LOGGER.info("Saved uploaded file to: %s (%d bytes)", file_path, file_size)
 
@@ -928,20 +982,12 @@ class SkellyUltraServer:
                 target=target, targets=targets, play_all=play_all
             )
             if validation_error:
-                return self._json_error("play", validation_error, 400)
+                raise RequestError(validation_error)
 
             _LOGGER.info("Received play request for uploaded file: %s", filename)
-            response_data = await self._play_and_build_response(
+            return await self._play_and_build_response(
                 str(file_path), final_targets, {"filename": filename}
             )
-            self._log_response("play", response_data)
-            return web.json_response(response_data)
-
-        except ValueError as exc:
-            return self._json_error("play", f"Invalid data: {exc}", 400)
-        except Exception as exc:
-            _LOGGER.exception("Error in play")
-            return self._json_error("play", str(exc), 500)
         finally:
             # Deletes this upload unless it is now playing, plus any earlier
             # uploads that have finished playing.
@@ -949,7 +995,8 @@ class SkellyUltraServer:
                 self._pending_uploads.discard(file_path)
             self._cleanup_uploads()
 
-    async def handle_play_filename(self, request: web.Request) -> web.Response:
+    @json_endpoint("play_filename")
+    async def handle_play_filename(self, request: web.Request, data: dict) -> dict:
         """Handle POST /classic/play_filename endpoint with file path.
 
         Expected JSON body:
@@ -970,61 +1017,37 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        try:
-            data = await request.json()
-            self._log_request("play_filename", data)
+        file_path = data.get("file_path")
+        if not file_path:
+            raise RequestError("file_path is required")
 
-            file_path = data.get("file_path")
+        # Determine target(s)
+        target = None
+        targets = None
 
-            if not file_path:
-                return self._json_error("play_filename", "file_path is required", 400)
+        play_all = bool(data.get("all"))
+        if not play_all and data.get("macs"):
+            # Multiple specific targets
+            targets = data["macs"]
+        elif data.get("device_name"):
+            target = self._resolve_device_name(data["device_name"])
+        elif data.get("mac"):
+            # Single target by MAC
+            target = data["mac"]
 
-            # Determine target(s)
-            target = None
-            targets = None
+        final_targets, validation_error = self._resolve_play_targets(
+            target=target, targets=targets, play_all=play_all
+        )
+        if validation_error:
+            raise RequestError(validation_error)
 
-            play_all = bool(data.get("all"))
-            if not play_all and data.get("macs"):
-                # Multiple specific targets
-                targets = data["macs"]
-            elif data.get("device_name"):
-                # Find device by name
-                device = self.bt_manager.get_device_by_name(data["device_name"])
-                if device:
-                    target = device.mac
-                    _LOGGER.info(
-                        "Found device %s with MAC: %s", data["device_name"], target
-                    )
-                else:
-                    return self._json_error(
-                        "play_filename",
-                        f"Device '{data['device_name']}' not found",
-                        404,
-                    )
-            elif data.get("mac"):
-                # Single target by MAC
-                target = data["mac"]
+        _LOGGER.info("Received play_filename request for: %s", file_path)
+        return await self._play_and_build_response(
+            file_path, final_targets, {"file_path": file_path}
+        )
 
-            final_targets, validation_error = self._resolve_play_targets(
-                target=target, targets=targets, play_all=play_all
-            )
-            if validation_error:
-                return self._json_error("play_filename", validation_error, 400)
-
-            _LOGGER.info("Received play_filename request for: %s", file_path)
-            response_data = await self._play_and_build_response(
-                file_path, final_targets, {"file_path": file_path}
-            )
-            self._log_response("play_filename", response_data)
-            return web.json_response(response_data)
-
-        except ValueError:
-            return self._json_error("play_filename", "Invalid JSON", 400)
-        except Exception as exc:
-            _LOGGER.exception("Error in play_filename")
-            return self._json_error("play_filename", str(exc), 500)
-
-    async def handle_stop(self, request: web.Request) -> web.Response:
+    @json_endpoint("stop", body="optional")
+    async def handle_stop(self, request: web.Request, data: dict) -> dict:
         """Handle POST /classic/stop endpoint.
 
         Expected JSON body (optional):
@@ -1042,48 +1065,28 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        try:
-            data = {}
-            if request.body_exists:
-                data = await request.json()
+        target = None
+        if data.get("device_name"):
+            target = self._resolve_device_name(data["device_name"])
+        elif data.get("mac"):
+            target = data["mac"]
+        # If no target specified, stop all (target=None)
 
-            self._log_request("stop", data if data else None)
+        _LOGGER.info("Received stop request for target: %s", target or "all")
+        stop_result = await self.audio_player.stop(target)
 
-            target = None
-            if data.get("device_name"):
-                # Find device by name
-                device = self.bt_manager.get_device_by_name(data["device_name"])
-                if device:
-                    target = device.mac
-                else:
-                    return self._json_error(
-                        "stop", f"Device '{data['device_name']}' not found", 404
-                    )
-            elif data.get("mac"):
-                target = data["mac"]
-            # If no target specified, stop all (target=None)
+        success = stop_result is PlayResult.SUCCESS
+        response_data = {
+            "success": success,
+            "is_playing": self.audio_player.is_playing(),
+            "sessions": self.audio_player.get_all_sessions(),
+        }
+        if not success:
+            response_data["error"] = "Failed to stop playback"
+        return response_data
 
-            _LOGGER.info("Received stop request for target: %s", target or "all")
-            stop_result = await self.audio_player.stop(target)
-
-            success = stop_result is PlayResult.SUCCESS
-            response_data = {
-                "success": success,
-                "is_playing": self.audio_player.is_playing(),
-                "sessions": self.audio_player.get_all_sessions(),
-            }
-            if not success:
-                response_data["error"] = "Failed to stop playback"
-            self._log_response("stop", response_data)
-            return web.json_response(response_data)
-
-        except ValueError:
-            return self._json_error("stop", "Invalid JSON", 400)
-        except Exception as exc:
-            _LOGGER.exception("Error in stop")
-            return self._json_error("stop", str(exc), 500)
-
-    async def handle_disconnect(self, request: web.Request) -> web.Response:
+    @json_endpoint("disconnect", body="optional")
+    async def handle_disconnect(self, request: web.Request, data: dict) -> dict:
         """Handle POST /classic/disconnect endpoint.
 
         Expected JSON body (optional):
@@ -1100,43 +1103,24 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        try:
-            data = {}
-            if request.body_exists:
-                data = await request.json()
+        mac = None
+        if data.get("device_name"):
+            mac = self._resolve_device_name(data["device_name"])
+        elif data.get("mac"):
+            mac = data["mac"]
+        # If no MAC specified, disconnect all (mac=None)
 
-            self._log_request("disconnect", data if data else None)
+        _LOGGER.info("Received disconnect request for: %s", mac or "all devices")
+        await self.audio_player.stop_keepalive(mac)
+        success = await self.bt_manager.disconnect(mac)
 
-            mac = None
-            if data.get("device_name"):
-                # Find device by name
-                device = self.bt_manager.get_device_by_name(data["device_name"])
-                if device:
-                    mac = device.mac
-                else:
-                    return self._json_error(
-                        "disconnect", f"Device '{data['device_name']}' not found", 404
-                    )
-            elif data.get("mac"):
-                mac = data["mac"]
-            # If no MAC specified, disconnect all (mac=None)
+        return {
+            "success": success,
+            "connected": bool(self.bt_manager.get_connected_devices()),
+        }
 
-            _LOGGER.info("Received disconnect request for: %s", mac or "all devices")
-            await self.audio_player.stop_keepalive(mac)
-            success = await self.bt_manager.disconnect(mac)
-
-            response_data = {
-                "success": success,
-                "connected": bool(self.bt_manager.get_connected_devices()),
-            }
-            self._log_response("disconnect", response_data)
-            return web.json_response(response_data)
-
-        except Exception as exc:
-            _LOGGER.exception("Error in disconnect")
-            return self._json_error("disconnect", str(exc), 500)
-
-    async def handle_status(self, request: web.Request) -> web.Response:
+    @json_endpoint("status", body="none")
+    async def handle_status(self, request: web.Request, data: None) -> dict:
         """Handle GET /classic/status endpoint.
 
         Returns comprehensive status of both Bluetooth and audio player.
@@ -1154,12 +1138,10 @@ class SkellyUltraServer:
             }
         }
         """
-        self._log_request("status", None)
-
         connected_devices = self.bt_manager.get_connected_devices()
         playback_sessions = self.audio_player.get_all_sessions()
 
-        response_data = {
+        return {
             "bluetooth": {
                 "connected_count": len(connected_devices),
                 "devices": [
@@ -1183,10 +1165,9 @@ class SkellyUltraServer:
                 ],
             },
         }
-        self._log_response("status", response_data)
-        return web.json_response(response_data)
 
-    async def handle_health(self, request: web.Request) -> web.Response:
+    @json_endpoint("health", body="none")
+    async def handle_health(self, request: web.Request, data: None) -> dict:
         """Handle GET /health endpoint.
 
         Simple health check endpoint.
@@ -1196,13 +1177,10 @@ class SkellyUltraServer:
             "status": "ok"
         }
         """
-        self._log_request("health", None)
+        return {"status": "ok"}
 
-        response_data = {"status": "ok"}
-        self._log_response("health", response_data)
-        return web.json_response(response_data)
-
-    async def handle_link_quality(self, request: web.Request) -> web.Response:
+    @json_endpoint("link_quality", body="none")
+    async def handle_link_quality(self, request: web.Request, data: None) -> dict:
         """Handle GET /link_quality endpoint.
 
         Returns RSSI and TX power of the active Bluetooth links (LE and/or
@@ -1230,21 +1208,15 @@ class SkellyUltraServer:
         }
         """
         address = request.query.get("address", "").strip().upper()
-        self._log_request("link_quality", {"address": address})
-
         if len(address) != 17 or address.count(":") != 5:
-            return web.json_response(
-                {"error": "Query parameter 'address' must be a MAC address"},
-                status=400,
-            )
+            raise RequestError("Query parameter 'address' must be a MAC address")
 
         try:
             links = await async_get_link_info(address)
         except ValueError:
-            return web.json_response(
-                {"error": "Query parameter 'address' must be a MAC address"},
-                status=400,
-            )
+            raise RequestError(
+                "Query parameter 'address' must be a MAC address"
+            ) from None
         except MgmtPermissionError:
             if not self._link_quality_denied_logged:
                 self._link_quality_denied_logged = True
@@ -1252,11 +1224,11 @@ class SkellyUltraServer:
                     "Reading link quality needs root or CAP_NET_ADMIN "
                     "(run the server as root or in the privileged container)"
                 )
-            return web.json_response(
-                {"error": "Server lacks permission to read link quality"},
-                status=403,
-            )
+            raise RequestError(
+                "Server lacks permission to read link quality", 403
+            ) from None
         except Exception as exc:
+            # Polled: log an error only when it changes
             error = f"{type(exc).__name__}: {exc}"
             if error != self._link_quality_last_error:
                 self._link_quality_last_error = error
@@ -1264,19 +1236,17 @@ class SkellyUltraServer:
                     "Failed to read link quality for %s: %s", address, error
                 )
             _LOGGER.debug("Link quality error details", exc_info=True)
-            return web.json_response({"error": str(exc)}, status=500)
+            raise RequestError(str(exc), 500) from exc
 
         self._link_quality_last_error = None
-
-        response_data = {
+        return {
             "address": address,
             "connected": bool(links),
             "links": links,
         }
-        self._log_response("link_quality", response_data)
-        return web.json_response(response_data)
 
-    async def handle_ble_scan_devices(self, request: web.Request) -> web.Response:
+    @json_endpoint("ble/scan_devices", body="none")
+    async def handle_ble_scan_devices(self, request: web.Request, data: None) -> dict:
         """Handle GET /ble/scan_devices endpoint.
 
         Query parameters:
@@ -1301,36 +1271,23 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
+        name_filter = request.query.get("name_filter")
         try:
-            # Get query parameters
-            name_filter = request.query.get("name_filter")
             timeout = float(request.query.get("timeout", "10.0"))
-
-            self._log_request(
-                "ble/scan_devices", {"name_filter": name_filter, "timeout": timeout}
-            )
-
-            devices = await self.ble_manager.scan_devices(
-                name_filter=name_filter, timeout=timeout
-            )
-
-            response_data = {
-                "success": True,
-                "devices": devices,
-                "count": len(devices),
-            }
-            self._log_response("ble/scan_devices", response_data)
-            return web.json_response(response_data)
-
         except ValueError as exc:
-            return self._json_error(
-                "ble/scan_devices", f"Invalid parameter: {exc}", 400
-            )
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE scan")
-            return self._json_error("ble/scan_devices", str(exc), 500)
+            raise RequestError(f"Invalid parameter: {exc}") from None
 
-    async def handle_ble_connect(self, request: web.Request) -> web.Response:
+        devices = await self.ble_manager.scan_devices(
+            name_filter=name_filter, timeout=timeout
+        )
+        return {
+            "success": True,
+            "devices": devices,
+            "count": len(devices),
+        }
+
+    @json_endpoint("ble/connect")
+    async def handle_ble_connect(self, request: web.Request, data: dict) -> dict:
         """Handle POST /ble/connect endpoint.
 
         Expected JSON body:
@@ -1354,50 +1311,35 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
+        address = data.get("address")
+        name_filter = data.get("name_filter", "Animated Skelly")
+        timeout = data.get("timeout", 10.0)
+        self._remember_live_address(address, data.get("live_address"))
+
+        # Classic discovery on the same adapter can hold up the LE
+        # connect, so pause it like during playback
         try:
-            data = await request.json()
-            self._log_request("ble/connect", data)
+            await self.bt_manager.pause_background_scanner()
+            session_id, device_address, mtu = await self.ble_manager.create_session(
+                address=address, name_filter=name_filter, timeout=timeout
+            )
+        finally:
+            await self.bt_manager.resume_background_scanner()
 
-            address = data.get("address")
-            name_filter = data.get("name_filter", "Animated Skelly")
-            timeout = data.get("timeout", 10.0)
-            self._remember_live_address(address, data.get("live_address"))
+        session_info = self.ble_manager.get_session_info(session_id) or {}
+        response_data = {
+            "success": True,
+            "session_id": session_id,
+            "address": device_address,
+            "adapter": session_info.get("adapter"),
+        }
+        # Include MTU if available
+        if mtu is not None:
+            response_data["mtu"] = mtu
+        return response_data
 
-            # Classic discovery on the same adapter can hold up the LE
-            # connect, so pause it like during playback
-            try:
-                await self.bt_manager.pause_background_scanner()
-                session_id, device_address, mtu = (
-                    await self.ble_manager.create_session(
-                        address=address, name_filter=name_filter, timeout=timeout
-                    )
-                )
-            finally:
-                await self.bt_manager.resume_background_scanner()
-
-            session_info = self.ble_manager.get_session_info(session_id) or {}
-            response_data = {
-                "success": True,
-                "session_id": session_id,
-                "address": device_address,
-                "adapter": session_info.get("adapter"),
-            }
-            # Include MTU if available
-            if mtu is not None:
-                response_data["mtu"] = mtu
-            self._log_response("ble/connect", response_data)
-            return web.json_response(response_data)
-
-        except ValueError:
-            return self._json_error("ble/connect", "Invalid JSON", 400)
-        except RuntimeError as exc:
-            _LOGGER.warning("BLE connect failed: %s", exc)
-            return self._json_error("ble/connect", str(exc), 400)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE connect")
-            return self._json_error("ble/connect", str(exc), 500)
-
-    async def handle_ble_send_command(self, request: web.Request) -> web.Response:
+    @json_endpoint("ble/send_command")
+    async def handle_ble_send_command(self, request: web.Request, data: dict) -> dict:
         """Handle POST /ble/send_command endpoint.
 
         Expected JSON body:
@@ -1412,44 +1354,34 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
+        command_hex = data.get("command")
+        if not command_hex:
+            raise RequestError("command is required")
+
+        session_id, session_error = self._resolve_single_session_id(
+            data.get("session_id")
+        )
+        if session_error:
+            raise RequestError(session_error)
+
+        # Convert hex string to bytes (remove spaces and convert)
         try:
-            data = await request.json()
-            self._log_request("ble/send_command", data)
-
-            session_id = data.get("session_id")
-            command_hex = data.get("command")
-
-            if not command_hex:
-                return self._json_error("ble/send_command", "command is required", 400)
-
-            session_id, session_error = self._resolve_single_session_id(session_id)
-            if session_error:
-                return self._json_error("ble/send_command", session_error, 400)
-
-            # Convert hex string to bytes (remove spaces and convert)
-            try:
-                cmd_bytes = bytes.fromhex(command_hex.replace(" ", ""))
-            except ValueError as exc:
-                return self._json_error(
-                    "ble/send_command", f"Invalid hex string: {exc}", 400
-                )
-
-            await self.ble_manager.send_command(session_id, cmd_bytes)
-
-            response_data = {"success": True}
-            self._log_response("ble/send_command", response_data)
-            return web.json_response(response_data)
-
+            cmd_bytes = bytes.fromhex(command_hex.replace(" ", ""))
         except ValueError as exc:
-            return self._json_error("ble/send_command", str(exc), 400)
-        except RuntimeError as exc:
-            _LOGGER.warning("BLE send command failed: %s", exc)
-            return self._json_error("ble/send_command", str(exc), 400)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE send command")
-            return self._json_error("ble/send_command", str(exc), 500)
+            raise RequestError(f"Invalid hex string: {exc}") from None
 
-    async def handle_ble_notifications(self, request: web.Request) -> web.Response:
+        await self.ble_manager.send_command(session_id, cmd_bytes)
+        return {"success": True}
+
+    @json_endpoint(
+        "ble/notifications",
+        body="none",
+        # Polled: a dropped BLE link fails every poll until the client
+        # reconnects
+        runtime_log_level=logging.DEBUG,
+        error_fields=_notifications_error_fields,
+    )
+    async def handle_ble_notifications(self, request: web.Request, data: None) -> dict:
         """Handle GET /ble/notifications endpoint (long-polling).
 
         Expected query parameters:
@@ -1473,56 +1405,26 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        try:
-            params = dict(request.query)
-            self._log_request("ble/notifications", params)
+        # A bad value, an unknown session or a disconnected BLE device is a
+        # ValueError or RuntimeError: 400 with the empty notification fields
+        since = int(request.query.get("since", 0))
+        timeout = float(request.query.get("timeout", 30.0))
 
-            session_id = params.get("session_id")
-            since = 0
-            since = int(params.get("since", 0))
-            timeout = float(params.get("timeout", 30.0))
+        session_id, session_error = self._resolve_single_session_id(
+            request.query.get("session_id")
+        )
+        if session_error:
+            raise RequestError(session_error)
 
-            session_id, session_error = self._resolve_single_session_id(session_id)
-            if session_error:
-                response_data = {
-                    "notifications": [],
-                    "next_sequence": since,
-                    "has_more": False,
-                    "error": session_error,
-                }
-                self._log_response("ble/notifications", response_data)
-                return web.json_response(response_data, status=400)
+        response_data = await self.ble_manager.get_notifications(
+            session_id, since, timeout
+        )
+        # Add success field for client compatibility
+        response_data["success"] = True
+        return response_data
 
-            response_data = await self.ble_manager.get_notifications(
-                session_id, since, timeout
-            )
-            # Add success field for client compatibility
-            response_data["success"] = True
-            self._log_response("ble/notifications", response_data)
-            return web.json_response(response_data)
-
-        except (ValueError, RuntimeError) as exc:
-            # Invalid session, or the BLE device disconnected
-            response_data = {
-                "notifications": [],
-                "next_sequence": since,
-                "has_more": False,
-                "error": str(exc),
-            }
-            self._log_response("ble/notifications", response_data)
-            return web.json_response(response_data, status=400)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE notifications")
-            response_data = {
-                "notifications": [],
-                "next_sequence": since,
-                "has_more": False,
-                "error": str(exc),
-            }
-            self._log_response("ble/notifications", response_data)
-            return web.json_response(response_data, status=500)
-
-    async def handle_ble_disconnect(self, request: web.Request) -> web.Response:
+    @json_endpoint("ble/disconnect")
+    async def handle_ble_disconnect(self, request: web.Request, data: dict) -> dict:
         """Handle POST /ble/disconnect endpoint.
 
         Expected JSON body:
@@ -1536,29 +1438,19 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        try:
-            data = await request.json()
-            self._log_request("ble/disconnect", data)
+        session_id, session_error = self._resolve_single_session_id(
+            data.get("session_id")
+        )
+        if session_error:
+            raise RequestError(session_error)
 
-            session_id = data.get("session_id")
+        await self.ble_manager.disconnect_session(session_id)
+        return {"success": True}
 
-            session_id, session_error = self._resolve_single_session_id(session_id)
-            if session_error:
-                return self._json_error("ble/disconnect", session_error, 400)
-
-            await self.ble_manager.disconnect_session(session_id)
-
-            response_data = {"success": True}
-            self._log_response("ble/disconnect", response_data)
-            return web.json_response(response_data)
-
-        except ValueError as exc:
-            return self._json_error("ble/disconnect", str(exc), 400)
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE disconnect")
-            return self._json_error("ble/disconnect", str(exc), 500)
-
-    async def handle_ble_sessions(self, request: web.Request) -> web.Response:
+    @json_endpoint(
+        "ble/sessions", body="none", error_fields=lambda request: {"sessions": []}
+    )
+    async def handle_ble_sessions(self, request: web.Request, data: None) -> dict:
         """Handle GET /ble/sessions endpoint.
 
         Returns list of active BLE sessions.
@@ -1578,20 +1470,7 @@ class SkellyUltraServer:
             ]
         }
         """
-        try:
-            self._log_request("ble/sessions", None)
-
-            sessions = self.ble_manager.list_sessions()
-
-            response_data = {"sessions": sessions}
-            self._log_response("ble/sessions", response_data)
-            return web.json_response(response_data)
-
-        except Exception as exc:
-            _LOGGER.exception("Unexpected error in BLE sessions")
-            response_data = {"sessions": [], "error": str(exc)}
-            self._log_response("ble/sessions", response_data)
-            return web.json_response(response_data, status=500)
+        return {"sessions": self.ble_manager.list_sessions()}
 
     async def _on_startup(self, app: web.Application) -> None:
         """Called when application starts."""
