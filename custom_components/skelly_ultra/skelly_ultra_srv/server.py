@@ -7,6 +7,7 @@ from collections.abc import Awaitable, Callable
 import functools
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -21,7 +22,7 @@ from .audio_player import AudioPlayer, PlayResult
 from .ble_session_manager import BLESessionManager
 from .bluetooth_manager import BluetoothManager, DeviceInfo, StaleBondError
 from .link_quality import MgmtPermissionError, async_get_link_info
-from .pair_cli import check_adapter_path, check_mac, check_pin, check_timeout
+from .pair_cli import check_adapter_path, check_pin, check_timeout
 from .pipewire_utils import resolve_bluez_output_node, set_node_volume
 
 _LOGGER = logging.getLogger(__name__)
@@ -32,6 +33,95 @@ _LOGGER = logging.getLogger(__name__)
 MAX_UPLOAD_SIZE = 50 * 1024 * 1024
 
 _MAC_RE = re.compile(r"[0-9A-F]{2}(:[0-9A-F]{2}){5}")
+
+# Limits for the seconds a request may ask the server to wait
+MAX_SCAN_TIMEOUT = 60.0
+MAX_BLE_CONNECT_TIMEOUT = 120.0
+MAX_POLL_TIMEOUT = 60.0
+
+
+# Request fields. Each takes the field's name for its error message and
+# raises ValueError (answered with 400) when the value is unusable. A
+# missing field (None) gives the default.
+
+
+def _mac_field(field: str, value: object) -> str | None:
+    """Return a MAC address in upper case, or None if missing or empty."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str) and _MAC_RE.fullmatch(value.strip().upper()):
+        return value.strip().upper()
+    raise ValueError(f"{field} must be a MAC address like AA:BB:CC:DD:EE:FF")
+
+
+def _hint_mac_field(field: str, value: object) -> str | None:
+    """Return an optional MAC address that is only a hint, None if unusable.
+
+    For ble_address and live_address, which only help choose an adapter: a
+    bad value is ignored, as before these fields were checked.
+    """
+    try:
+        return _mac_field(field, value)
+    except ValueError:
+        _LOGGER.debug("Ignoring %s %r: not a MAC address", field, value)
+        return None
+
+
+def _mac_list_field(field: str, value: object) -> list[str] | None:
+    """Return a list of upper-case MAC addresses, or None if missing or empty."""
+    if value is None or value == []:
+        return None
+    macs = [_mac_field(field, mac) for mac in value] if isinstance(value, list) else []
+    if not macs or None in macs:
+        raise ValueError(f"{field} must be a list of MAC addresses")
+    return macs  # type: ignore[return-value]
+
+
+def _text_field(field: str, value: object) -> str | None:
+    """Return a non-empty string, or None if missing or empty."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        return value
+    raise ValueError(f"{field} must be a string")
+
+
+def _bool_field(field: str, value: object) -> bool:
+    """Return a JSON boolean, also accepting "true"/"false" (form fields)."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str) and value.strip().lower() in ("true", "false"):
+        return value.strip().lower() == "true"
+    raise ValueError(f"{field} must be true or false")
+
+
+def _number_field(
+    field: str, value: object, *, default: float, maximum: float
+) -> float:
+    """Return a number of seconds from 0 to maximum (also from a string)."""
+    if value is None:
+        return default
+    try:
+        # A JSON true/false is not a number of seconds
+        number = math.nan if isinstance(value, bool) else float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        number = math.nan
+    if not 0 <= number <= maximum:  # also refuses nan
+        raise ValueError(f"{field} must be a number from 0 to {maximum:g}")
+    return number
+
+
+def _sequence_field(field: str, value: object) -> int:
+    """Return a sequence number: a whole number, 0 or more (also from a string)."""
+    if value is None:
+        return 0
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value)
+    raise ValueError(f"{field} must be a whole number, 0 or more")
 
 
 @web.middleware
@@ -159,7 +249,7 @@ def _pairing_error_status(error: str) -> int:
 def _notifications_error_fields(request: web.Request) -> dict:
     """Fields an error answer of /ble/notifications carries besides the error."""
     try:
-        since = int(request.query.get("since", 0))
+        since = _sequence_field("since", request.query.get("since"))
     except ValueError:
         since = 0
     return {"notifications": [], "next_sequence": since, "has_more": False}
@@ -565,18 +655,23 @@ class SkellyUltraServer:
         whether a fallback device_name is available for the response when no
         device_info is found yet.
         """
+        # Only used if the device has to be paired again (stale bond), and
+        # pairing checks it then
         pin = data.get("pin", "1234")
+        if isinstance(pin, int) and not isinstance(pin, bool):
+            pin = str(pin)
+        pin = _text_field("pin", pin) or "1234"
         # The Skelly's BLE address: its live link goes on the same adapter
-        ble_address = data.get("ble_address")
+        ble_address = _hint_mac_field("ble_address", data.get("ble_address"))
         preferred_adapter = self._preferred_live_adapter(ble_address)
 
         if by_name:
-            device_name = data.get("device_name")
+            device_name = _text_field("device_name", data.get("device_name"))
             if not device_name:
                 raise RequestError("device_name is required")
             _LOGGER.info("Received %s request for: %s", endpoint, device_name)
         else:
-            mac = data.get("mac")
+            mac = _mac_field("mac", data.get("mac"))
             if not mac:
                 raise RequestError("mac is required")
             _LOGGER.info("Received %s request for: %s", endpoint, mac)
@@ -695,17 +790,16 @@ class SkellyUltraServer:
         if adapter_path is not None:
             adapter_path = check_adapter_path(adapter_path)
         # The Skelly's BLE address: its live link goes on the same adapter
-        ble_address = data.get("ble_address")
+        ble_address = _hint_mac_field("ble_address", data.get("ble_address"))
 
         if by_name:
-            device_name = data.get("device_name")
+            device_name = _text_field("device_name", data.get("device_name"))
             if not device_name:
                 raise RequestError("device_name is required")
         else:
-            mac = data.get("mac")
+            mac = _mac_field("mac", data.get("mac"))
             if not mac:
                 raise RequestError("mac is required")
-            mac = check_mac(mac)
 
         # Pairing discovers on a D-Bus connection of its own (or in a sudo
         # subprocess), so keep the BLE scanner's discovery calls out of
@@ -832,7 +926,9 @@ class SkellyUltraServer:
             "count": 1
         }
         """
-        return self._lookup_connected(request.query.get("mac"), by_name=False)
+        return self._lookup_connected(
+            _mac_field("mac", request.query.get("mac")), by_name=False
+        )
 
     @json_endpoint("get_mac", body="none")
     async def handle_get_mac(self, request: web.Request, data: None) -> dict:
@@ -854,7 +950,9 @@ class SkellyUltraServer:
             "count": 1
         }
         """
-        return self._lookup_connected(request.query.get("name"), by_name=True)
+        return self._lookup_connected(
+            _text_field("name", request.query.get("name")), by_name=True
+        )
 
     def _lookup_connected(self, key: str | None, *, by_name: bool) -> dict:
         """Answer /classic/name and /classic/mac.
@@ -949,18 +1047,20 @@ class SkellyUltraServer:
                             413,
                         )
                 elif part.name == "mac":
-                    target = (await part.read()).decode()
+                    target = _mac_field("mac", await part.text())
                 elif part.name == "device_name":
-                    target = self._resolve_device_name((await part.read()).decode())
+                    device_name = _text_field("device_name", await part.text())
+                    if device_name:
+                        target = self._resolve_device_name(device_name)
                 elif part.name == "macs":
-                    macs_str = (await part.read()).decode()
+                    macs_str = await part.text()
                     try:
-                        targets = json.loads(macs_str)
-                    except ValueError as exc:
-                        raise RequestError(f"Invalid data: {exc}") from None
+                        macs = json.loads(macs_str)
+                    except ValueError:
+                        macs = macs_str
+                    targets = _mac_list_field("macs", macs)
                 elif part.name == "all":
-                    all_str = (await part.read()).decode()
-                    play_all = all_str.lower() == "true"
+                    play_all = _bool_field("all", await part.text())
 
             # Log request metadata (not binary file data)
             request_data = {
@@ -1017,7 +1117,7 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        file_path = data.get("file_path")
+        file_path = _text_field("file_path", data.get("file_path"))
         if not file_path:
             raise RequestError("file_path is required")
 
@@ -1025,15 +1125,18 @@ class SkellyUltraServer:
         target = None
         targets = None
 
-        play_all = bool(data.get("all"))
-        if not play_all and data.get("macs"):
+        play_all = _bool_field("all", data.get("all"))
+        macs = _mac_list_field("macs", data.get("macs"))
+        device_name = _text_field("device_name", data.get("device_name"))
+        mac = _mac_field("mac", data.get("mac"))
+        if not play_all and macs:
             # Multiple specific targets
-            targets = data["macs"]
-        elif data.get("device_name"):
-            target = self._resolve_device_name(data["device_name"])
-        elif data.get("mac"):
+            targets = macs
+        elif device_name:
+            target = self._resolve_device_name(device_name)
+        elif mac:
             # Single target by MAC
-            target = data["mac"]
+            target = mac
 
         final_targets, validation_error = self._resolve_play_targets(
             target=target, targets=targets, play_all=play_all
@@ -1065,11 +1168,10 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        target = None
-        if data.get("device_name"):
-            target = self._resolve_device_name(data["device_name"])
-        elif data.get("mac"):
-            target = data["mac"]
+        device_name = _text_field("device_name", data.get("device_name"))
+        target = _mac_field("mac", data.get("mac"))
+        if device_name:
+            target = self._resolve_device_name(device_name)
         # If no target specified, stop all (target=None)
 
         _LOGGER.info("Received stop request for target: %s", target or "all")
@@ -1103,11 +1205,10 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        mac = None
-        if data.get("device_name"):
-            mac = self._resolve_device_name(data["device_name"])
-        elif data.get("mac"):
-            mac = data["mac"]
+        device_name = _text_field("device_name", data.get("device_name"))
+        mac = _mac_field("mac", data.get("mac"))
+        if device_name:
+            mac = self._resolve_device_name(device_name)
         # If no MAC specified, disconnect all (mac=None)
 
         _LOGGER.info("Received disconnect request for: %s", mac or "all devices")
@@ -1207,9 +1308,9 @@ class SkellyUltraServer:
             ]
         }
         """
-        address = request.query.get("address", "").strip().upper()
-        if len(address) != 17 or address.count(":") != 5:
-            raise RequestError("Query parameter 'address' must be a MAC address")
+        address = _mac_field("address", request.query.get("address"))
+        if not address:
+            raise RequestError("address is required")
 
         try:
             links = await async_get_link_info(address)
@@ -1271,11 +1372,13 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        name_filter = request.query.get("name_filter")
-        try:
-            timeout = float(request.query.get("timeout", "10.0"))
-        except ValueError as exc:
-            raise RequestError(f"Invalid parameter: {exc}") from None
+        name_filter = _text_field("name_filter", request.query.get("name_filter"))
+        timeout = _number_field(
+            "timeout",
+            request.query.get("timeout"),
+            default=10.0,
+            maximum=MAX_SCAN_TIMEOUT,
+        )
 
         devices = await self.ble_manager.scan_devices(
             name_filter=name_filter, timeout=timeout
@@ -1311,10 +1414,18 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        address = data.get("address")
-        name_filter = data.get("name_filter", "Animated Skelly")
-        timeout = data.get("timeout", 10.0)
-        self._remember_live_address(address, data.get("live_address"))
+        address = _mac_field("address", data.get("address"))
+        name_filter = (
+            _text_field("name_filter", data.get("name_filter")) or "Animated Skelly"
+        )
+        timeout = _number_field(
+            "timeout",
+            data.get("timeout"),
+            default=10.0,
+            maximum=MAX_BLE_CONNECT_TIMEOUT,
+        )
+        live_address = _hint_mac_field("live_address", data.get("live_address"))
+        self._remember_live_address(address, live_address)
 
         # Classic discovery on the same adapter can hold up the LE
         # connect, so pause it like during playback
@@ -1354,12 +1465,12 @@ class SkellyUltraServer:
             "error": "error message if failed"
         }
         """
-        command_hex = data.get("command")
+        command_hex = _text_field("command", data.get("command"))
         if not command_hex:
             raise RequestError("command is required")
 
         session_id, session_error = self._resolve_single_session_id(
-            data.get("session_id")
+            _text_field("session_id", data.get("session_id"))
         )
         if session_error:
             raise RequestError(session_error)
@@ -1407,11 +1518,16 @@ class SkellyUltraServer:
         """
         # A bad value, an unknown session or a disconnected BLE device is a
         # ValueError or RuntimeError: 400 with the empty notification fields
-        since = int(request.query.get("since", 0))
-        timeout = float(request.query.get("timeout", 30.0))
+        since = _sequence_field("since", request.query.get("since"))
+        timeout = _number_field(
+            "timeout",
+            request.query.get("timeout"),
+            default=30.0,
+            maximum=MAX_POLL_TIMEOUT,
+        )
 
         session_id, session_error = self._resolve_single_session_id(
-            request.query.get("session_id")
+            _text_field("session_id", request.query.get("session_id"))
         )
         if session_error:
             raise RequestError(session_error)
@@ -1439,7 +1555,7 @@ class SkellyUltraServer:
         }
         """
         session_id, session_error = self._resolve_single_session_id(
-            data.get("session_id")
+            _text_field("session_id", data.get("session_id"))
         )
         if session_error:
             raise RequestError(session_error)

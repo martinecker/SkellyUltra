@@ -1,7 +1,9 @@
 """The REST server's endpoints answer bad requests with JSON errors.
 
 Every handler goes through one wrapper that reads the JSON body and maps
-errors to status codes, so these run the real aiohttp app with fake managers.
+errors to status codes, and request fields are checked and normalized
+(MACs upper-cased) before they reach a manager. These run the real aiohttp
+app with fake managers.
 """
 
 import json
@@ -13,6 +15,7 @@ from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from custom_components.skelly_ultra.skelly_ultra_srv import server as server_module
+from custom_components.skelly_ultra.skelly_ultra_srv.audio_player import PlayResponse
 from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
     DeviceInfo,
 )
@@ -39,7 +42,19 @@ POST_JSON_ENDPOINTS = [
 class FakeBtManager:
     def __init__(self) -> None:
         self.disconnected: list[str | None] = []
+        self.connected: list[tuple] = []
+        self.paired: list[tuple] = []
         self.error: Exception | None = None
+
+    async def connect_by_mac(self, mac, pin, *, preferred_adapter=None) -> bool:
+        self.connected.append((mac, pin))
+        return True
+
+    async def pause_background_scanner(self) -> None:
+        return None
+
+    async def resume_background_scanner(self) -> None:
+        return None
 
     def get_device_by_name(self, name):
         return SKELLY if name == SKELLY.name else None
@@ -59,6 +74,7 @@ class FakeBtManager:
     async def pair_and_trust_by_mac(self, mac, pin, timeout, **kwargs) -> bool:
         if self.error:
             raise self.error
+        self.paired.append((mac, pin, timeout))
         return True
 
     def get_device_adapter_path(self, mac):
@@ -68,6 +84,14 @@ class FakeBtManager:
 class FakeAudioPlayer:
     def __init__(self) -> None:
         self.stopped: list[str | None] = []
+        self.played: list[list[str] | None] = []
+
+    async def play(self, path, targets=None):
+        self.played.append(targets)
+        return PlayResponse(server_module.PlayResult.SUCCESS, [])
+
+    async def start_keepalive(self, mac, node) -> None:
+        return None
 
     async def stop(self, target=None):
         self.stopped.append(target)
@@ -96,6 +120,24 @@ class FakeBleManager:
     def __init__(self) -> None:
         self.sessions: list[dict] = []
         self.notifications_error: Exception | None = None
+        self.calls: list[tuple] = []
+
+    def adapter_rssi(self, address):
+        return None
+
+    async def scan_devices(self, name_filter=None, timeout=10.0) -> list:
+        self.calls.append(("scan", name_filter, timeout))
+        return []
+
+    async def create_session(self, address, name_filter, timeout):
+        self.calls.append(("connect", address, name_filter, timeout))
+        return "s1", address, None
+
+    def get_session_info(self, session_id):
+        return {"adapter": "hci0"}
+
+    async def send_command(self, session_id, data) -> None:
+        self.calls.append(("send", session_id, data))
 
     def list_sessions(self) -> list[dict]:
         return self.sessions
@@ -114,6 +156,12 @@ async def srv(tmp_path) -> AsyncIterator[server_module.SkellyUltraServer]:
     server.ble_manager = FakeBleManager()
     server.debug_json = True
     server._live_addresses = {}
+    server._volume_tasks = set()
+
+    async def no_volume(mac) -> None:
+        return None
+
+    server._set_sink_volume_when_ready = no_volume
     server._pending_uploads = set()
     server._link_quality_denied_logged = False
     server._link_quality_last_error = None
@@ -330,3 +378,134 @@ async def test_health_and_status(client) -> None:
     status = await (await client.get("/classic/status")).json()
     assert status["bluetooth"]["connected_count"] == 1
     assert status["audio"]["sessions"] == []
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "body"),
+    [
+        ("post", "/classic/connect_by_mac", {"mac": "not a mac"}),
+        ("post", "/classic/connect_by_mac", {"mac": 42}),
+        ("post", "/classic/connect_by_name", {"device_name": ["Skelly"]}),
+        ("post", "/classic/connect_by_mac", {"mac": MAC, "pin": {"x": 1}}),
+        ("post", "/classic/play_filename", {"file_path": 7}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "all": "yes"}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "all": 1}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "macs": MAC}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "macs": [1]}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "macs": [""]}),
+        ("post", "/classic/play_filename", {"file_path": "/a.wav", "mac": "x"}),
+        ("post", "/classic/stop", {"mac": "x"}),
+        ("post", "/classic/disconnect", {"mac": ["x"]}),
+        ("post", "/ble/connect", {"timeout": "soon"}),
+        ("post", "/ble/connect", {"timeout": -1}),
+        ("post", "/ble/connect", {"timeout": 1e9}),
+        ("post", "/ble/connect", {"timeout": True}),
+        ("post", "/ble/connect", {"address": "x"}),
+        ("post", "/ble/connect", {"name_filter": 3}),
+        ("post", "/ble/send_command", {"command": 170}),
+        ("post", "/ble/send_command", {"command": "AA", "session_id": 1}),
+        ("post", "/ble/disconnect", {"session_id": ["s1"]}),
+        ("get", "/classic/name?mac=x", None),
+        ("get", "/link_quality?address=AA:BB", None),
+        ("get", "/link_quality", None),
+        ("get", "/ble/scan_devices?timeout=nan", None),
+        ("get", "/ble/scan_devices?timeout=600", None),
+        ("get", "/ble/notifications?since=-1", None),
+        ("get", "/ble/notifications?since=1.5", None),
+        ("get", "/ble/notifications?timeout=inf", None),
+    ],
+)
+async def test_bad_request_fields_are_a_400(client, srv, method, path, body) -> None:
+    srv.ble_manager.sessions = [{"session_id": "s1"}]
+    response = await getattr(client, method)(path, json=body)
+    assert response.status == 400, await response.text()
+    assert (await response.json())["success"] is False
+    assert srv.bt_manager.connected == []
+    assert srv.bt_manager.paired == []
+    assert srv.bt_manager.disconnected == []
+    assert srv.audio_player.stopped == []
+    assert srv.audio_player.played == []
+    assert srv.ble_manager.calls == []
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("all", "maybe"), ("macs", "not json"), ("macs", '["x"]'), ("mac", "x")],
+)
+async def test_bad_upload_fields_are_a_400(client, srv, field, value) -> None:
+    form = FormData()
+    form.add_field(field, value)
+    form.add_field("file", b"RIFF", filename="a.wav")
+    response = await client.post("/classic/play", data=form)
+    assert response.status == 400
+    assert srv.audio_player.played == []
+
+
+async def test_upload_fields_are_parsed(client, srv) -> None:
+    form = FormData()
+    form.add_field("macs", json.dumps([MAC.lower()]))
+    form.add_field("all", "FALSE")
+    form.add_field("file", b"RIFF", filename="a.wav")
+    response = await client.post("/classic/play", data=form)
+    assert response.status == 200, await response.text()
+    assert srv.audio_player.played == [[MAC]]
+
+
+async def test_macs_reach_the_managers_in_upper_case(client, srv) -> None:
+    lower = MAC.lower()
+    ble = "aa:bb:cc:dd:ee:ff"
+
+    response = await client.post(
+        "/classic/connect_by_mac", json={"mac": lower, "ble_address": ble}
+    )
+    assert response.status == 200
+    assert srv.bt_manager.connected == [(MAC, "1234")]
+    assert srv._live_addresses == {ble.upper(): MAC}
+
+    response = await client.post(
+        "/classic/play_filename", json={"file_path": "/a.wav", "macs": [lower]}
+    )
+    assert response.status == 200
+    assert srv.audio_player.played == [[MAC]]
+
+    await client.post("/classic/stop", json={"mac": lower})
+    await client.post("/classic/disconnect", json={"mac": lower})
+    assert srv.audio_player.stopped == [MAC]
+    assert srv.bt_manager.disconnected == [MAC]
+
+    response = await client.post("/ble/connect", json={"address": ble, "timeout": "5"})
+    assert response.status == 200
+    assert srv.ble_manager.calls == [("connect", ble.upper(), "Animated Skelly", 5.0)]
+
+    response = await client.get("/classic/name?mac=" + lower)
+    assert (await response.json())["connected"] is True
+
+
+async def test_number_fields_take_strings_and_defaults(client, srv) -> None:
+    await client.get("/ble/scan_devices?timeout=2.5&name_filter=Skelly")
+    await client.get("/ble/scan_devices")
+    assert srv.ble_manager.calls == [
+        ("scan", "Skelly", 2.5),
+        ("scan", None, 10.0),
+    ]
+
+
+async def test_bad_adapter_hints_are_ignored(client, srv) -> None:
+    # ble_address and live_address only help choose an adapter
+    response = await client.post(
+        "/classic/connect_by_mac",
+        json={"mac": MAC, "pin": "1 2\x00", "ble_address": "None"},
+    )
+    assert response.status == 200
+    assert srv.bt_manager.connected == [(MAC, "1 2\x00")]
+
+    response = await client.post(
+        "/classic/pair_and_trust_by_mac", json={"mac": MAC, "ble_address": 1}
+    )
+    assert response.status == 200
+
+    response = await client.post(
+        "/ble/connect", json={"address": MAC, "live_address": "x"}
+    )
+    assert response.status == 200
+    assert srv._live_addresses == {}
