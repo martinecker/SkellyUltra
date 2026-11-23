@@ -553,19 +553,21 @@ class BluetoothManager:
 
     async def stop_background_scanner(self) -> None:
         """Stop background Bluetooth scanning."""
-        if self._scanner_task:
+        task = self._scanner_task
+        if task:
             self._scanner_running = False
-            self._scanner_task.cancel()
+            task.cancel()
             try:
-                await self._scanner_task
-            except asyncio.CancelledError:
-                # The scanner task's own cancellation is expected; one aimed
-                # at the caller (e.g. an abandoned request) is passed on
-                current = asyncio.current_task()
-                if current is not None and current.cancelling():
-                    raise
+                # wait() doesn't raise the scanner's own CancelledError, so
+                # only a cancellation of the caller (e.g. an abandoned
+                # request) ends it early. Checking current_task().cancelling()
+                # instead misfired at shutdown: aiohttp runs the app's
+                # cleanup in its main task after cancelling that task.
+                await asyncio.wait({task})
             finally:
                 self._scanner_task = None
+            if not task.cancelled() and (exc := task.exception()) is not None:
+                _LOGGER.debug("Background Bluetooth scanner had failed: %s", exc)
             _LOGGER.info("Stopped background Bluetooth scanner")
 
     async def pause_background_scanner(self) -> None:

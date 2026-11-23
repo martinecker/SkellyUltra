@@ -213,7 +213,7 @@ def test_a_signal_runs_the_cleanup(socket_enabled, start, sig) -> None:
     try:
         server.wait_for("background scanner started", timeout=30)
         server.process.send_signal(sig)
-        server.wait_for("uploaded files deleted", timeout=15)
+        server.wait_for("BLE session manager stopped", timeout=15)
         assert server.process.wait(timeout=15) == 0
     finally:
         server.stop()
@@ -229,7 +229,7 @@ def test_a_running_request_does_not_hold_up_the_cleanup(socket_enabled) -> None:
             stopped_at = time.monotonic()
             server.process.send_signal(signal.SIGTERM)
             # Well before `docker stop` kills the server after 10 s
-            server.wait_for("uploaded files deleted", timeout=8)
+            server.wait_for("BLE session manager stopped", timeout=8)
         assert time.monotonic() - stopped_at < 8
         assert server.process.wait(timeout=15) == 0
     finally:

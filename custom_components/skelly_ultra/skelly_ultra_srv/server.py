@@ -1637,25 +1637,50 @@ class SkellyUltraServer:
                 _LOGGER.exception("Failed to pause/resume a background scanner")
 
     async def _on_cleanup(self, app: web.Application) -> None:
-        """Called when application shuts down."""
+        """Called when application shuts down.
+
+        Every step runs even if an earlier one fails: a skipped BLE stop
+        leaves the devices' links up in BlueZ. Audio goes first, so pw-play
+        and the uploads are gone whatever happens to Bluetooth.
+        """
         self._shutting_down = True
-        # A volume task may poll PipeWire for a while yet; its sink goes away
+        steps = (
+            (self._cancel_volume_tasks, "Volume tasks ended"),
+            (self._stop_audio, "Audio playback stopped and uploaded files deleted"),
+            (
+                self.bt_manager.stop_background_scanner,
+                "Bluetooth Classic background scanner stopped",
+            ),
+            (self.ble_manager.stop, "BLE session manager stopped"),
+        )
+        cancelled = False
+        for step, done_message in steps:
+            try:
+                await step()
+            except asyncio.CancelledError:
+                # Finish the cleanup first, then pass the cancellation on
+                _LOGGER.warning("Shutdown step %s was cancelled", step.__name__)
+                cancelled = True
+            except Exception:
+                _LOGGER.exception("Shutdown step %s failed", step.__name__)
+            else:
+                _LOGGER.info(done_message)
+        if cancelled:
+            raise asyncio.CancelledError
+
+    async def _cancel_volume_tasks(self) -> None:
+        """End the volume tasks: they may poll PipeWire for a while yet."""
         volume_tasks = list(self._volume_tasks)
         for task in volume_tasks:
             task.cancel()
         await asyncio.gather(*volume_tasks, return_exceptions=True)
-        # Audio first, so a failing Bluetooth or BLE shutdown can't leave
-        # pw-play running or the upload directory behind
+
+    async def _stop_audio(self) -> None:
+        """Stop playback and keep-alives and delete the uploaded files."""
         try:
             await self.audio_player.close()
         finally:
             shutil.rmtree(self.app["upload_dir"], ignore_errors=True)
-        _LOGGER.info("Audio playback stopped and uploaded files deleted")
-        await self.bt_manager.stop_background_scanner()
-        _LOGGER.info("Bluetooth Classic background scanner stopped")
-        await self.ble_manager.stop()
-        _LOGGER.info("BLE session manager stopped")
-
 
 if __name__ == "__main__":
     # `python -m skelly_ultra_srv.server`, as older setups start it. This

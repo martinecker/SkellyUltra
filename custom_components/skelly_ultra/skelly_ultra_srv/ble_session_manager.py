@@ -358,14 +358,22 @@ class BLESessionManager:
                 pass
             self._cleanup_task = None
 
-        # Disconnect all sessions
+        # Disconnect all sessions. A cancelled disconnect must not leave the
+        # others connected (an asyncio.timeout firing in an already cancelled
+        # task, as at shutdown, raises CancelledError on some Python 3.11)
+        cancelled = False
         for session_id in list(self._sessions.keys()):
             if session_id not in self._sessions:
                 continue  # Closed with a newer session to its device
             try:
                 await self.disconnect_session(session_id)
+            except asyncio.CancelledError:
+                _LOGGER.warning("Disconnecting session %s was cancelled", session_id)
+                cancelled = True
             except Exception:
                 _LOGGER.exception("Error disconnecting session %s", session_id)
+        if cancelled:
+            raise asyncio.CancelledError
 
     async def _pause_scanner(self) -> None:
         """Pause the background scanner temporarily.
