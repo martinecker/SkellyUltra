@@ -189,11 +189,19 @@ async def test_a_cancelled_caller_stops_waiting_for_the_scanner() -> None:
     assert not other_tasks()
 
 
+class FakeSession:
+    def __init__(self, address: str) -> None:
+        self.address = address
+
+
 async def test_ble_stop_disconnects_the_rest_after_a_cancelled_disconnect(
     monkeypatch,
 ) -> None:
     manager = BLESessionManager()
-    manager._sessions = {"sess-a": object(), "sess-b": object()}
+    manager._sessions = {
+        "sess-a": FakeSession("AA:AA:AA:AA:AA:01"),
+        "sess-b": FakeSession("AA:AA:AA:AA:AA:01"),
+    }
     disconnected: list[str] = []
 
     async def disconnect_session(session_id: str) -> None:
@@ -209,3 +217,29 @@ async def test_ble_stop_disconnects_the_rest_after_a_cancelled_disconnect(
         await manager.stop()
 
     assert disconnected == ["sess-b"]
+
+
+async def test_ble_stop_disconnects_devices_in_parallel(monkeypatch) -> None:
+    manager = BLESessionManager()
+    manager._sessions = {
+        "sess-a1": FakeSession("aa:aa:aa:aa:aa:01"),
+        "sess-b": FakeSession("AA:AA:AA:AA:AA:02"),
+        "sess-a2": FakeSession("AA:AA:AA:AA:AA:01"),
+    }
+    events: list[str] = []
+
+    async def disconnect_session(session_id: str) -> None:
+        manager._sessions.pop(session_id)
+        events.append(f"start {session_id}")
+        # Like waiting for the device to confirm the disconnect
+        await asyncio.sleep(0.05)
+        events.append(f"end {session_id}")
+
+    monkeypatch.setattr(manager, "disconnect_session", disconnect_session)
+
+    await manager.stop()
+
+    # The two devices at once; the two sessions of device 01 in turn
+    assert events[:2] == ["start sess-a1", "start sess-b"]
+    assert events.index("end sess-a1") < events.index("start sess-a2")
+    assert manager._sessions == {}

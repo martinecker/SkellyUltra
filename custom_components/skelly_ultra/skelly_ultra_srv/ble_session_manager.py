@@ -358,11 +358,28 @@ class BLESessionManager:
                 pass
             self._cleanup_task = None
 
-        # Disconnect all sessions. A cancelled disconnect must not leave the
-        # others connected (an asyncio.timeout firing in an already cancelled
-        # task, as at shutdown, raises CancelledError on some Python 3.11)
+        # Disconnect all sessions: the devices in parallel, since each
+        # disconnect waits for its device (about 2 s) and a shutdown has to
+        # finish before `docker stop` kills the server. The sessions of one
+        # device go in turn, as they share its link.
+        by_device: dict[str, list[str]] = {}
+        for session_id, session in self._sessions.items():
+            by_device.setdefault(session.address.upper(), []).append(session_id)
+        cancelled = await asyncio.gather(
+            *(self._disconnect_in_turn(ids) for ids in by_device.values())
+        )
+        if any(cancelled):
+            raise asyncio.CancelledError
+
+    async def _disconnect_in_turn(self, session_ids: list[str]) -> bool:
+        """Disconnect sessions one after another; True if one was cancelled.
+
+        A cancelled disconnect must not leave the others connected (an
+        asyncio.timeout firing in an already cancelled task, as at shutdown,
+        raises CancelledError on some Python 3.11).
+        """
         cancelled = False
-        for session_id in list(self._sessions.keys()):
+        for session_id in session_ids:
             if session_id not in self._sessions:
                 continue  # Closed with a newer session to its device
             try:
@@ -372,8 +389,7 @@ class BLESessionManager:
                 cancelled = True
             except Exception:
                 _LOGGER.exception("Error disconnecting session %s", session_id)
-        if cancelled:
-            raise asyncio.CancelledError
+        return cancelled
 
     async def _pause_scanner(self) -> None:
         """Pause the background scanner temporarily.
