@@ -59,14 +59,16 @@ class ColoredFormatter(logging.Formatter):
         return formatted
 
 
-def setup_colored_logging(level: int = logging.INFO) -> None:
-    """Set up colored logging for the application.
+def setup_colored_logging(level: int = logging.INFO, *, color: bool = True) -> None:
+    """Set up logging to stderr for the application.
 
     Args:
         level: The logging level to use
+        color: Color levels and timestamps (for a terminal; journald and
+            `docker logs` would show the escape codes)
     """
-    # Create colored formatter
-    formatter = ColoredFormatter(
+    formatter_class = ColoredFormatter if color else logging.Formatter
+    formatter = formatter_class(
         fmt="%(asctime)s [%(name)s] %(levelname)s - %(message)s",
         datefmt="%Y-%m-%d %H:%M:%S",
     )

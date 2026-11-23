@@ -260,21 +260,16 @@ class SkellyUltraServer:
 
     def __init__(
         self,
-        host: str = "0.0.0.0",
-        port: int = 8765,
+        *,
         debug_json: bool = False,
         keepalive: bool = False,
     ) -> None:
-        """Initialize the server.
+        """Initialize the server; main() runs its `app`.
 
         Args:
-            host: Host address to bind to
-            port: Port to listen on
             debug_json: Enable debug logging of JSON requests/responses
             keepalive: Keep each live-mode sink awake with a silence stream
         """
-        self.host = host
-        self.port = port
         self.debug_json = debug_json
         self.bt_manager = BluetoothManager()
         self.audio_player = AudioPlayer(
@@ -1657,30 +1652,11 @@ class SkellyUltraServer:
         await self.ble_manager.stop()
         _LOGGER.info("BLE session manager stopped")
 
-    async def start(self) -> None:
-        """Start the server."""
-        runner = web.AppRunner(self.app)
-        await runner.setup()
-        site = web.TCPSite(runner, self.host, self.port)
-        await site.start()
-        _LOGGER.info("Skelly Ultra server started on %s:%d", self.host, self.port)
-
-    def run(self) -> None:
-        """Run the server (blocking call)."""
-        web.run_app(self.app, host=self.host, port=self.port)
-
-
-def main() -> None:
-    """Main entry point for running the server."""
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
-
-    server = SkellyUltraServer()
-    _LOGGER.info("Starting Skelly Ultra REST server")
-    server.run()
-
 
 if __name__ == "__main__":
+    # `python -m skelly_ultra_srv.server`, as older setups start it. This
+    # file then runs as __main__, and cli imports it a second time as
+    # skelly_ultra_srv.server; only that second copy is used.
+    from .cli import main
+
     main()

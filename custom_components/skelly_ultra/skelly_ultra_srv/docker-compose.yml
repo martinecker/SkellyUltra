@@ -3,6 +3,8 @@ services:
     build: .
     container_name: skelly-ultra-server
     restart: unless-stopped
+    # Time for the server's cleanup (dropping BLE links) after SIGTERM
+    stop_grace_period: 30s
     network_mode: host
     privileged: true
 
@@ -19,6 +21,12 @@ services:
       - XDG_RUNTIME_DIR=/run/user/0
       # Logging
       - PYTHONUNBUFFERED=1
+      # Server options (see `python -m skelly_ultra_srv --help`):
+      # - SKELLY_KEEPALIVE=1     # keep live-mode sinks awake with silence
+      # - SKELLY_VERBOSE=1       # DEBUG logging
+      # - SKELLY_DEBUG_JSON=1    # log request/response JSON (with VERBOSE)
+      # - SKELLY_LOG_FILTER=skelly_ultra_srv.ble_session_manager
+      # - SKELLY_PORT=8765       # change the healthcheck URL below too
 
     # Health check
     healthcheck:

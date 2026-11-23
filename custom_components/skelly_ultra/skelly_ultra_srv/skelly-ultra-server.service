@@ -14,7 +14,11 @@ Type=simple
 # %h is your home folder. Set these to the folder that contains
 # skelly_ultra_srv and to the Python of your virtual environment.
 WorkingDirectory=%h/SkellyUltra/custom_components/skelly_ultra
-ExecStart=%h/skelly-venv/bin/python3 -m skelly_ultra_srv.server
+ExecStart=%h/skelly-venv/bin/python3 -m skelly_ultra_srv
+# Options as environment variables (or append them to ExecStart), see
+# `python3 -m skelly_ultra_srv --help`:
+#Environment=SKELLY_KEEPALIVE=1
+#Environment=SKELLY_VERBOSE=1
 Restart=always
 RestartSec=10
 

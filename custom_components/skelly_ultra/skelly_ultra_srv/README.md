@@ -128,20 +128,32 @@ To stream silence to each live-mode Skelly so its Bluetooth sink stays awake bet
 python3 run_server.py --keepalive
 ```
 
-### 🔧 Option 2: Using the server module directly
+### 🔧 Option 2: Running the package
 
 ```bash
 cd /path/to/custom_components/skelly_ultra
-python3 -m skelly_ultra_srv.server
+python3 -m skelly_ultra_srv
 ```
+
+`run_server.py` is a shortcut for this, so both take the same options. The older `python3 -m skelly_ultra_srv.server` still works too. Each option can also be set with an environment variable, which is handy for Docker and systemd; an option on the command line wins:
+
+| Option | Environment variable | Default |
+| --- | --- | --- |
+| `--host HOST` | `SKELLY_HOST` | `0.0.0.0` |
+| `--port PORT` | `SKELLY_PORT` | `8765` |
+| `--keepalive` | `SKELLY_KEEPALIVE=1` | off |
+| `-v`, `--verbose` (DEBUG logging) | `SKELLY_VERBOSE=1` | off |
+| `--debug-json` (log request/response JSON, with `--verbose`) | `SKELLY_DEBUG_JSON=1` | off |
+| `--log-filter PREFIX` (only loggers starting with PREFIX) | `SKELLY_LOG_FILTER` | none |
+
+The server stops cleanly on Ctrl+C or SIGTERM: it disconnects its BLE sessions, stops playback and deletes uploaded files.
 
 ### 💻 Option 3: Programmatically
 
 ```python
-from skelly_ultra_srv.server import SkellyUltraServer
+from skelly_ultra_srv.cli import main
 
-server = SkellyUltraServer(host="0.0.0.0", port=8765)
-server.run()
+main(["--port", "8765", "--keepalive"])
 ```
 
 ### 🔄 Option 4: As a systemd user service (recommended for production)
@@ -155,7 +167,7 @@ A systemd service file is provided: `skelly-ultra-server.service`. It runs as a 
    cp skelly-ultra-server.service ~/.config/systemd/user/
    ```
 
-2. Edit `WorkingDirectory` (the folder that contains `skelly_ultra_srv`) and `ExecStart` (your virtual environment's Python) if they differ from the defaults:
+2. Edit `WorkingDirectory` (the folder that contains `skelly_ultra_srv`) and `ExecStart` (your virtual environment's Python) if they differ from the defaults. Server options go on `Environment=` lines (examples are in the file) or at the end of `ExecStart`:
 
    ```bash
    nano ~/.config/systemd/user/skelly-ultra-server.service
@@ -218,6 +230,7 @@ docker-compose down
 - The host system must have a working Bluetooth adapter and PipeWire running
 - Automated pairing works because the container runs as root by default
 - **Important**: Update the PipeWire volume mount in docker-compose.yml with your user ID (run `id -u`)
+- Server options go in as environment variables, e.g. `-e SKELLY_KEEPALIVE=1` or the commented lines in docker-compose.yml (see the table in [Option 2](#-option-2-running-the-package))
 
 **Monitor Docker container:**
 
@@ -295,7 +308,7 @@ If you see `(ALL) NOPASSWD: ALL` or similar, you can **skip this setup** - your 
 Simply run as your regular user:
 
 ```bash
-python3 -m skelly_ultra_srv.server
+python3 -m skelly_ultra_srv
 ```
 
 **How it works:**
@@ -1546,6 +1559,7 @@ If a USB Bluetooth dongle hangs (for example `command 0x2005 tx timeout` in `dme
 The server consists of these main components:
 
 1. **server.py**: Main REST API server using aiohttp
+   - **cli.py**: Command line options, logging setup and `main()`, which `python -m skelly_ultra_srv` and `run_server.py` call
 2. **bluetooth_manager.py**: Manages Bluetooth connections using D-Bus
 3. **audio_player.py**: Manages audio playback using pw-play (PipeWire)
 4. **ble_session_manager.py**: Manages sessions for BLE proxy connections

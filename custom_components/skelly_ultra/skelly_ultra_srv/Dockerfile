@@ -48,5 +48,8 @@ ENV PYTHONUNBUFFERED=1
 #   -v /run/user/1000/pipewire-0:/run/user/0/pipewire-0 \
 #   -e XDG_RUNTIME_DIR=/run/user/0 \
 #   skelly-ultra-server
+#
+# Server options go in as environment variables, e.g. -e SKELLY_KEEPALIVE=1
+# or -e SKELLY_VERBOSE=1 (see `python -m skelly_ultra_srv --help`)
 
-CMD ["python3", "-m", "skelly_ultra_srv.server"]
+CMD ["python3", "-m", "skelly_ultra_srv"]
