@@ -243,3 +243,19 @@ async def test_a_connect_gives_up_if_its_adapter_stays_taken(
     with pytest.raises(RuntimeError, match="kept changing"):
         await manager.connect_by_mac(MAC_A, "1234")
     assert manager.events == []
+
+
+async def test_pairing_on_a_busy_adapter_names_what_is_connected(manager) -> None:
+    manager._adapter_connections[HCI1] = MAC_B
+    manager._connected_devices[MAC_B] = bluetooth_manager.DeviceInfo(
+        "Skelly Santa(Live)", MAC_B, HCI1, None
+    )
+
+    with pytest.raises(RuntimeError) as err:
+        await manager.pair_and_trust_by_mac(MAC_C, "1234", adapter_path=HCI1)
+
+    assert str(err.value) == (
+        f"hci1 ({HCI1}) is connected to Skelly Santa(Live) ({MAC_B}). "
+        "Disconnect it before pairing another speaker there."
+    )
+    assert manager.events == []

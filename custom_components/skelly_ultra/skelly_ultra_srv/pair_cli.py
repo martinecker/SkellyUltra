@@ -30,7 +30,7 @@ EXIT_BAD_ARGUMENTS = 4
 MIN_TIMEOUT = 1.0
 MAX_TIMEOUT = 300.0
 # Time a pairing takes on top of its timeout for the device: Python start-up,
-# preparing the adapter and discovery (8 s) before pairing, trusting after
+# preparing the adapter and discovery (up to 8 s) before pairing, trusting after
 PAIRING_OVERHEAD = 30.0
 
 _MAC_RE = re.compile(r"[0-9A-Fa-f]{2}(:[0-9A-Fa-f]{2}){5}")

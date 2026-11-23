@@ -17,7 +17,7 @@ from dbus_next.errors import DBusError, InterfaceNotFoundError
 from dbus_next.service import ServiceInterface, method, signal
 
 from . import pair_cli
-from .bluez_discovery import run_discovery_call
+from .bluez_discovery import DiscoveryTimeoutError, run_discovery_call
 from .pipewire_utils import resolve_bluez_output_node
 
 _LOGGER = logging.getLogger(__name__)
@@ -33,6 +33,8 @@ STALE_CHECK_MAX_GAP = 60.0
 # it is stopped. The HA client's PAIRING_HTTP_MARGIN must cover
 # PAIRING_OVERHEAD plus this.
 SUDO_PAIRING_MARGIN = 15.0
+# Longest discovery before pairing a device that isn't paired yet
+PAIRING_DISCOVERY_TIME = 8.0
 _ADAPTERS_BUSY_ERROR = (
     "All Bluetooth adapters are currently connected to other devices. "
     "Disconnect one before pairing another speaker."
@@ -284,6 +286,13 @@ class BluetoothManager:
         """Return adapters currently cached for the device."""
 
         return list(self._device_adapter_map.get(normalized_mac, []))
+
+    def _describe_device(self, normalized_mac: str) -> str:
+        """Return "Name (MAC)" for a connected device, else just the MAC."""
+        info = self._connected_devices.get(normalized_mac)
+        if info is not None and info.name:
+            return f"{info.name} ({normalized_mac})"
+        return normalized_mac
 
     def _device_lock(self, normalized_mac: str) -> asyncio.Lock:
         """Return the lock for pairing/connecting/disconnecting one device."""
@@ -707,40 +716,108 @@ class BluetoothManager:
         return (await self._async_find_device_path(mac)) is not None
 
     async def _async_discover_device(self, mac: str, timeout: float = 8.0) -> None:
-        """Start discovery and wait for the device to appear."""
+        """Discover on every adapter at once until the device appears."""
         adapter_paths = await self._async_get_adapter_paths()
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
 
-        for adapter_path in adapter_paths:
-            adapter, _ = await self._async_get_adapter(adapter_path)
-            adapter_label = self._adapter_label(adapter_path)
-            await run_discovery_call(
-                adapter.call_start_discovery, run_if_abandoned=False
-            )
-            try:
-                while True:
-                    if await self._async_device_known(mac):
-                        _LOGGER.debug(
-                            "Device %s discovered on %s (%s)",
-                            mac,
-                            adapter_label,
-                            adapter_path,
-                        )
-                        return
-                    remaining = deadline - loop.time()
-                    if remaining <= 0:
-                        break
-                    await asyncio.sleep(min(0.5, remaining))
-            finally:
-                with contextlib.suppress(
-                    Exception
-                ):  # pragma: no cover - best effort cleanup
-                    await run_discovery_call(adapter.call_stop_discovery)
+        started = await self._async_start_discovery(adapter_paths)
+        try:
+            while True:
+                if await self._async_device_known(mac):
+                    _LOGGER.debug("Device %s discovered", mac)
+                    return
+                remaining = deadline - loop.time()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(min(0.5, remaining))
+        finally:
+            await self._async_stop_discovery(started)
         raise RuntimeError(
             f"Device {mac} was not discovered within {timeout} seconds. "
             "Ensure it is in pairing mode and in range."
         )
+
+    async def _async_start_discovery(self, adapter_paths: list[str]) -> list[str]:
+        """Start discovery on each adapter.
+
+        Returns the adapters it was started on, for _async_stop_discovery().
+        An adapter that refuses is skipped; raises only if all of them do.
+        BlueZ counts discovery per D-Bus client, so this also starts it on
+        an adapter that is already discovering for another client (e.g. the
+        BLE scanner, which only looks for LE devices), and stopping it later
+        leaves the other client's discovery running.
+        """
+        started: list[str] = []
+        running = 0
+        last_error: Exception | None = None
+        try:
+            for adapter_path in adapter_paths:
+                try:
+                    if await self._async_start_discovery_on(adapter_path):
+                        started.append(adapter_path)
+                    running += 1
+                except (DBusError, DiscoveryTimeoutError) as exc:
+                    # The other adapters can still discover
+                    _LOGGER.warning(
+                        "Couldn't start discovery on %s: %s",
+                        self._format_adapter(adapter_path),
+                        exc,
+                    )
+                    last_error = exc
+        except BaseException:
+            await self._async_stop_discovery(started)
+            raise
+        if not running and last_error is not None:
+            raise last_error
+        return started
+
+    async def _async_start_discovery_on(self, adapter_path: str) -> bool:
+        """Start discovery on one adapter; False if this client already had."""
+        adapter, _ = await self._async_get_adapter(adapter_path)
+        # run_discovery_call finishes a call whose caller was cancelled
+        # meanwhile. Nobody would stop such a discovery, and every later
+        # start would get InProgress, so it is stopped in the background.
+        state = {"started": False, "caller_gone": False}
+
+        def stop_in_background() -> None:
+            stop_task = asyncio.ensure_future(
+                self._async_stop_discovery([adapter_path])
+            )
+            stop_task.add_done_callback(self._background_tasks.discard)
+            self._background_tasks.add(stop_task)
+
+        async def start() -> None:
+            await adapter.call_start_discovery()
+            state["started"] = True
+            if state["caller_gone"]:
+                stop_in_background()
+
+        try:
+            await run_discovery_call(start, run_if_abandoned=False)
+        except asyncio.CancelledError:
+            state["caller_gone"] = True
+            if state["started"]:
+                stop_in_background()
+            raise
+        except DBusError as exc:
+            if exc.type != "org.bluez.Error.InProgress":
+                raise
+            _LOGGER.debug(
+                "%s reported discovery already running: %s",
+                self._format_adapter(adapter_path),
+                exc,
+            )
+            return False
+        return True
+
+    async def _async_stop_discovery(self, adapter_paths: list[str]) -> None:
+        """Stop discovery on adapters _async_start_discovery() started it on."""
+        for adapter_path in adapter_paths:
+            # Best effort: an adapter that went away has stopped anyway
+            with contextlib.suppress(DBusError, RuntimeError):
+                adapter, _ = await self._async_get_adapter(adapter_path)
+                await run_discovery_call(adapter.call_stop_discovery)
 
     async def _async_get_device_interfaces(
         self,
@@ -1033,70 +1110,23 @@ class BluetoothManager:
         adapter_paths = await self._async_refresh_adapters()
         await self._async_ensure_adapter_powered()
 
-        for adapter_path in adapter_paths:
-            adapter, adapter_props = await self._async_get_adapter(adapter_path)
-            adapter_label = self._adapter_label(adapter_path)
-            started_here = False
-
-            discovering = False
-            try:
-                discovering_variant = await adapter_props.call_get(
-                    "org.bluez.Adapter1", "Discovering"
-                )
-            except DBusError as exc:
-                _LOGGER.debug(
-                    "Failed to read Discovering state for %s (%s): %s",
-                    adapter_label,
-                    adapter_path,
-                    exc,
-                )
-            else:
-                discovering = bool(self._variant_value(discovering_variant))
-
-            if discovering:
-                _LOGGER.debug(
-                    "Adapter %s (%s) already discovering; reusing session",
-                    adapter_label,
-                    adapter_path,
-                )
-            else:
-                _LOGGER.debug(
-                    "Starting discovery on %s (%s) for %.1f seconds",
-                    adapter_label,
-                    adapter_path,
-                    scan_duration,
-                )
-                try:
-                    await run_discovery_call(
-                        adapter.call_start_discovery, run_if_abandoned=False
-                    )
-                except DBusError as exc:
-                    error_name = getattr(exc, "_dbus_error_name", "") or ""
-                    message = str(exc).lower()
-                    if "in progress" in message or "inprogress" in error_name.lower():
-                        _LOGGER.debug(
-                            "Adapter %s (%s) reported discovery already running: %s",
-                            adapter_label,
-                            adapter_path,
-                            exc,
-                        )
-                    else:
-                        raise
-                else:
-                    started_here = True
-
-            try:
-                await asyncio.sleep(scan_duration)
-                devices = await self._async_collect_discovered_devices()
-                for mac_address, device_name in devices.items():
-                    if not device_name:
-                        continue
-                    self._device_cache[device_name] = mac_address
-                    _LOGGER.debug("Cached device: %s -> %s", device_name, mac_address)
-            finally:
-                if stop_scan and started_here:
-                    with contextlib.suppress(DBusError, TimeoutError):
-                        await run_discovery_call(adapter.call_stop_discovery)
+        _LOGGER.debug(
+            "Discovering on %d adapter(s) for %.1f seconds",
+            len(adapter_paths),
+            scan_duration,
+        )
+        started = await self._async_start_discovery(adapter_paths)
+        try:
+            await asyncio.sleep(scan_duration)
+            devices = await self._async_collect_discovered_devices()
+            for mac_address, device_name in devices.items():
+                if not device_name:
+                    continue
+                self._device_cache[device_name] = mac_address
+                _LOGGER.debug("Cached device: %s -> %s", device_name, mac_address)
+        finally:
+            if stop_scan:
+                await self._async_stop_discovery(started)
 
     async def _background_scanner(self) -> None:
         """Continuously scan for Bluetooth devices and update cache."""
@@ -1613,35 +1643,58 @@ class BluetoothManager:
         device_path: str,
         normalized_mac: str,
     ) -> None:
-        """Run discovery on the adapter and ensure the target device appears."""
+        """Make sure the device is around on the adapter before pairing.
+
+        Skipped when the device is already paired there. Otherwise discovers
+        until the device shows up in it (BlueZ sets its RSSI), for at most
+        PAIRING_DISCOVERY_TIME. A device BlueZ already knew but didn't see
+        in that time is still tried.
+        """
+        objects = await self._async_pairing_bus_objects(bus)
+        if objects is not None and self._variant_value(
+            objects.get(device_path, {}).get("org.bluez.Device1", {}).get("Paired")
+        ):
+            _LOGGER.debug(
+                "%s already paired on %s (%s); skipping discovery",
+                normalized_mac,
+                adapter_label,
+                adapter_path,
+            )
+            return
 
         _LOGGER.info(
-            "Starting device discovery for %s on %s (%s) (this may take 5-10 seconds)",
+            "Starting device discovery for %s on %s (%s) (up to %.0f seconds)",
             normalized_mac,
             adapter_label,
             adapter_path,
+            PAIRING_DISCOVERY_TIME,
         )
         await run_discovery_call(
             adapter.call_start_discovery, run_if_abandoned=False
         )
-        await asyncio.sleep(8)
-        with contextlib.suppress(DBusError, TimeoutError):
-            await run_discovery_call(adapter.call_stop_discovery)
-        _LOGGER.debug("Discovery stopped on %s (%s)", adapter_label, adapter_path)
-
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + PAIRING_DISCOVERY_TIME
         try:
-            introspection = await bus.introspect("org.bluez", "/")
-            proxy_obj = bus.get_proxy_object("org.bluez", "/", introspection)
-            obj_manager = self._proxy_interface(
-                proxy_obj, "org.freedesktop.DBus.ObjectManager"
-            )
-            objects = await obj_manager.call_get_managed_objects()
-        except DBusError as exc:
-            _LOGGER.warning("Could not verify device discovery: %s", exc)
-            return
+            while True:
+                await asyncio.sleep(min(0.5, max(0.0, deadline - loop.time())))
+                objects = await self._async_pairing_bus_objects(bus)
+                device = (objects or {}).get(device_path, {}).get("org.bluez.Device1")
+                if device is not None and "RSSI" in device:
+                    _LOGGER.debug("Device %s found in discovery", device_path)
+                    return
+                if loop.time() >= deadline:
+                    break
+        finally:
+            with contextlib.suppress(DBusError, TimeoutError):
+                await run_discovery_call(adapter.call_stop_discovery)
+            _LOGGER.debug("Discovery stopped on %s (%s)", adapter_label, adapter_path)
 
+        if objects is None:
+            # Pairing reports it if the device is missing
+            _LOGGER.warning("Could not verify device discovery of %s", device_path)
+            return
         if device_path in objects:
-            _LOGGER.debug("Device %s found in discovery", device_path)
+            _LOGGER.debug("Device %s known but not seen; trying anyway", device_path)
             return
 
         device_paths = [path for path in objects if "/dev_" in path]
@@ -1657,6 +1710,21 @@ class BluetoothManager:
             "Ensure device is in pairing mode and in range. "
             f"Available devices: {device_paths if device_paths else 'none'}"
         )
+
+    async def _async_pairing_bus_objects(
+        self, bus: MessageBus
+    ) -> dict[str, dict[str, dict[str, Any]]] | None:
+        """Return BlueZ's objects via the pairing bus, or None on a D-Bus error."""
+        try:
+            introspection = await bus.introspect("org.bluez", "/")
+            proxy_obj = bus.get_proxy_object("org.bluez", "/", introspection)
+            obj_manager = self._proxy_interface(
+                proxy_obj, "org.freedesktop.DBus.ObjectManager"
+            )
+            return await obj_manager.call_get_managed_objects()
+        except DBusError as exc:
+            _LOGGER.debug("Could not read BlueZ objects: %s", exc)
+            return None
 
     async def _async_get_device_proxies_for_pairing(
         self, bus: MessageBus, device_path: str, adapter_label: str, normalized_mac: str
@@ -1978,7 +2046,11 @@ class BluetoothManager:
                 raise RuntimeError(f"Adapter {adapter_path} is not available")
             occupant = self._adapter_connections.get(adapter_path)
             if occupant and occupant != normalized_mac:
-                raise RuntimeError(_ADAPTERS_BUSY_ERROR)
+                raise RuntimeError(
+                    f"{self._format_adapter(adapter_path)} is connected to "
+                    f"{self._describe_device(occupant)}. Disconnect it before "
+                    "pairing another speaker there."
+                )
             if adapter_path in reserved_adapters:
                 adapter_label = self._adapter_label(adapter_path)
                 raise RuntimeError(
