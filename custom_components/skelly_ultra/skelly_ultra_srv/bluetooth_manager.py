@@ -2327,28 +2327,25 @@ class BluetoothManager:
         # Disconnect specific device
         mac = self._normalize_mac(mac)
         device_info = self._connected_devices.get(mac)
-        adapters = self._known_device_adapters(mac)
-        adapter_path = adapters[0] if adapters else None
-        if not adapter_path and device_info and device_info.adapter_path:
-            adapter_path = device_info.adapter_path
 
         if device_info is None:
             _LOGGER.info("Device %s not in connected list", mac)
-            if adapter_path and self._adapter_connections.get(adapter_path) == mac:
-                self._adapter_connections[adapter_path] = None
+            self._free_adapters_of(mac)
             return True
 
         _LOGGER.info("Disconnecting device: %s", mac)
 
+        # BlueZ has a device object on every adapter that has seen the
+        # device; only the one on the adapter it is connected on can end the
+        # link (Disconnect on another one does nothing)
         try:
             device, _ = await self._async_get_device_interfaces(
-                mac, ensure_discovered=False
+                mac, adapter_path=device_info.adapter_path, ensure_discovered=False
             )
         except RuntimeError:
             _LOGGER.info("Device %s unknown to BlueZ, assuming disconnected", mac)
             self._connected_devices.pop(mac, None)
-            if adapter_path and self._adapter_connections.get(adapter_path) == mac:
-                self._adapter_connections[adapter_path] = None
+            self._free_adapters_of(mac)
             return True
 
         try:
@@ -2358,9 +2355,14 @@ class BluetoothManager:
             _LOGGER.debug("Disconnect call failed for %s: %s", mac, exc)
 
         self._connected_devices.pop(mac, None)
-        if adapter_path and self._adapter_connections.get(adapter_path) == mac:
-            self._adapter_connections[adapter_path] = None
+        self._free_adapters_of(mac)
         return True
+
+    def _free_adapters_of(self, normalized_mac: str) -> None:
+        """Mark every adapter recorded as carrying the device as free."""
+        for path, occupant in self._adapter_connections.items():
+            if occupant == normalized_mac:
+                self._adapter_connections[path] = None
 
     def get_connected_devices(self) -> dict[str, DeviceInfo]:
         """Get all connected devices.
