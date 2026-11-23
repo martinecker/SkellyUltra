@@ -1639,11 +1639,15 @@ class SkellyUltraServer:
     async def _on_cleanup(self, app: web.Application) -> None:
         """Called when application shuts down."""
         self._shutting_down = True
+        # A volume task may poll PipeWire for a while yet; its sink goes away
+        volume_tasks = list(self._volume_tasks)
+        for task in volume_tasks:
+            task.cancel()
+        await asyncio.gather(*volume_tasks, return_exceptions=True)
         # Audio first, so a failing Bluetooth or BLE shutdown can't leave
         # pw-play running or the upload directory behind
         try:
-            await self.audio_player.stop()
-            await self.audio_player.stop_keepalive()
+            await self.audio_player.close()
         finally:
             shutil.rmtree(self.app["upload_dir"], ignore_errors=True)
         _LOGGER.info("Audio playback stopped and uploaded files deleted")

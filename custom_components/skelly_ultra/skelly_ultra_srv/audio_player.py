@@ -266,6 +266,21 @@ class AudioPlayer:
             process.kill()
             await process.wait()
 
+    async def close(self) -> None:
+        """Stop all playback and keep-alives and end the monitor tasks.
+
+        For shutdown: a keep-alive monitor may be waiting to restart its
+        stream, which must not happen while the server shuts down.
+        """
+        try:
+            await self.stop()
+            await self.stop_keepalive()
+        finally:
+            tasks = list(self._background_tasks)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def play(
         self,
         file_path: str,
