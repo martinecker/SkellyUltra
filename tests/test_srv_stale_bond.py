@@ -59,6 +59,7 @@ def make_manager(monkeypatch, error: str | None) -> BluetoothManager:
     monkeypatch.setattr(manager, "_async_get_device_adapter_path", nothing)
     monkeypatch.setattr(manager, "_async_confirm_existing_connection", not_connected)
     monkeypatch.setattr(manager, "_async_get_paired_adapter_interfaces", interfaces)
+    manager._remember_device_adapter(MAC, HCI0)
     manager._variant_value = staticmethod(lambda value: value)
     return manager
 
@@ -114,11 +115,8 @@ class FakeBtManager:
             raise StaleBondError(mac, HCI0)
         return True
 
-    async def remove_bond(self, mac, adapter_path) -> None:
-        self.calls.append(("remove", mac, adapter_path))
-
-    async def pair_and_trust_by_mac(self, mac, pin, *, adapter_path=None) -> bool:
-        self.calls.append(("pair", mac, pin, adapter_path))
+    async def repair_stale_bond(self, mac, adapter_path, pin) -> bool:
+        self.calls.append(("repair", mac, adapter_path, pin))
         return True
 
     def get_device_by_mac(self, mac):
@@ -178,8 +176,7 @@ async def test_connect_pairs_again_after_a_stale_bond() -> None:
     assert response.status == 200
     assert bt.calls == [
         ("connect", MAC),
-        ("remove", MAC, HCI0),
-        ("pair", MAC, "1234", HCI0),
+        ("repair", MAC, HCI0, "1234"),
         ("connect", MAC),
     ]
     assert srv.ble_manager.calls == ["pause", "resume"]
@@ -190,4 +187,4 @@ async def test_connect_pairs_again_only_once() -> None:
     srv = make_server(bt)
     response = await srv.handle_connect_by_mac(FakeRequest())
     assert response.status == 400
-    assert [call[0] for call in bt.calls] == ["connect", "remove", "pair", "connect"]
+    assert [call[0] for call in bt.calls] == ["connect", "repair", "connect"]

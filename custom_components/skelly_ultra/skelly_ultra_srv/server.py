@@ -721,10 +721,7 @@ class SkellyUltraServer:
         # scanner's discovery calls out of its way (see bluez_discovery)
         try:
             await self.ble_manager.pause_scanning()
-            await self.bt_manager.remove_bond(exc.mac, exc.adapter_path)
-            await self.bt_manager.pair_and_trust_by_mac(
-                exc.mac, pin, adapter_path=exc.adapter_path
-            )
+            await self.bt_manager.repair_stale_bond(exc.mac, exc.adapter_path, pin)
         finally:
             await self.ble_manager.resume_scanning()
 

@@ -33,6 +33,10 @@ STALE_CHECK_MAX_GAP = 60.0
 # it is stopped. The HA client's PAIRING_HTTP_MARGIN must cover
 # PAIRING_OVERHEAD plus this.
 SUDO_PAIRING_MARGIN = 15.0
+_ADAPTERS_BUSY_ERROR = (
+    "All Bluetooth adapters are currently connected to other devices. "
+    "Disconnect one before pairing another speaker."
+)
 
 
 class StaleBondError(RuntimeError):
@@ -215,13 +219,21 @@ class BluetoothManager:
         self._power_on_tasks: dict[str, asyncio.Task[bool]] = {}
         # Adapters whose last power-on failed
         self._power_on_failed: set[str] = set()
-        self._adapter_lock = asyncio.Lock()
         self._adapter_interfaces: dict[str, Any] = {}
         self._adapter_props: dict[str, Any] = {}
         self._adapter_connections: dict[str, str | None] = {}
         self._device_adapter_map: dict[str, list[str]] = {}
         self._adapter_rr_index = 0
-        self._active_pairing_agent: PairingAgent | None = None
+        # Pairing, connecting and disconnecting read and update the adapter
+        # bookkeeping across awaits. Locks, always taken in this order:
+        # - per device (MAC): one pair/connect/disconnect per device
+        # - pairing: one pairing at a time, as they share one agent path and
+        #   may take another device's adapter reservation
+        # - per adapter: one pairing or connect per adapter, so connects to
+        #   devices on different adapters run side by side
+        self._device_locks: dict[str, asyncio.Lock] = {}
+        self._pairing_lock = asyncio.Lock()
+        self._adapter_locks: dict[str, asyncio.Lock] = {}
         self._background_tasks: set[asyncio.Task] = set()
         # MAC -> (first, latest) check that found the connection stale
         self._stale_since: dict[str, tuple[float, float]] = {}
@@ -272,6 +284,14 @@ class BluetoothManager:
         """Return adapters currently cached for the device."""
 
         return list(self._device_adapter_map.get(normalized_mac, []))
+
+    def _device_lock(self, normalized_mac: str) -> asyncio.Lock:
+        """Return the lock for pairing/connecting/disconnecting one device."""
+        return self._device_locks.setdefault(normalized_mac, asyncio.Lock())
+
+    def _adapter_slot_lock(self, adapter_path: str) -> asyncio.Lock:
+        """Return the lock for pairing/connecting a device on one adapter."""
+        return self._adapter_locks.setdefault(adapter_path, asyncio.Lock())
 
     def _adapters_reserved_for_other_devices(
         self, normalized_mac: str | None = None
@@ -1876,31 +1896,31 @@ class BluetoothManager:
         preferred_adapter: str | None = None,
     ) -> bool:
         """Pair and trust a device; see _async_pair_and_trust_by_mac()."""
-        normalized_mac = self._normalize_mac(mac)
-        # (adapter, other devices whose reservation of it this pairing takes)
-        takeover: list[tuple[str, list[str]]] = []
-        paired = await self._async_pair_and_trust_by_mac(
-            mac,
-            pin,
-            timeout,
-            adapter_path=adapter_path,
-            preferred_adapter=preferred_adapter,
-            takeover=takeover,
-        )
-        if paired and takeover:
-            adapter, others = takeover[0]
-            for other_mac in others:
-                _LOGGER.info(
-                    "%s is now paired on %s (where its BLE link is); %s "
-                    "will pair on another adapter",
-                    normalized_mac,
-                    self._format_adapter(adapter),
-                    other_mac,
-                )
-                self._forget_device_adapter(other_mac, adapter)
-        return paired
+        async with self._device_lock(self._normalize_mac(mac)), self._pairing_lock:
+            return await self._async_pair_and_trust_with_takeover(
+                mac,
+                pin,
+                timeout,
+                adapter_path=adapter_path,
+                preferred_adapter=preferred_adapter,
+            )
 
-    async def _async_pair_and_trust_by_mac(
+    async def repair_stale_bond(self, mac: str, adapter_path: str, pin: str) -> bool:
+        """Remove a device's stale bond on an adapter and pair it there again.
+
+        Both under one hold of the device's lock, so no connect of it sees
+        the device unpaired in between.
+
+        Raises:
+            RuntimeError: If BlueZ refuses to remove the bond, or pairing fails
+        """
+        async with self._device_lock(self._normalize_mac(mac)), self._pairing_lock:
+            await self.remove_bond(mac, adapter_path)
+            return await self._async_pair_and_trust_with_takeover(
+                mac, pin, adapter_path=adapter_path
+            )
+
+    async def _async_pair_and_trust_with_takeover(
         self,
         mac: str,
         pin: str,
@@ -1908,55 +1928,49 @@ class BluetoothManager:
         *,
         adapter_path: str | None = None,
         preferred_adapter: str | None = None,
-        takeover: list[tuple[str, list[str]]] | None = None,
     ) -> bool:
-        """Pair and trust a Bluetooth device by MAC address using D-Bus agent.
+        """Pair and trust, then free an adapter taken from idle devices.
 
-        This method registers a D-Bus agent to handle PIN code requests,
-        then initiates pairing with the device. If not running as root,
-        it will attempt to use sudo to elevate privileges only for the
-        pairing operation.
-
-        Note: Some devices (like Animated Skelly) may time out with automated
-        pairing because they don't properly request the PIN from the agent.
-        For such devices, manual pairing may be required:
-            bluetoothctl
-            > pair MAC_ADDRESS
-            > (enter PIN when prompted)
-
-        Args:
-            mac: MAC address of the device to pair (format: XX:XX:XX:XX:XX:XX)
-            pin: PIN code for pairing
-            timeout: Maximum time to wait for pairing to complete
-            adapter_path: Optional adapter path override
-            preferred_adapter: Adapter to use if its live slot is free, e.g.
-                the one the device's BLE link is on. An idle device that has
-                it reserved gives it up and pairs elsewhere next time.
-
-        Returns:
-            True if pairing and trust successful, False otherwise
-
-        Raises:
-            RuntimeError: If D-Bus not available or pairing fails
+        The caller holds the device's lock and the pairing lock.
         """
         normalized_mac = self._normalize_mac(mac)
-        await self._async_refresh_adapters()
-
-        known_adapters = self._known_device_adapters(normalized_mac)
-        if not known_adapters:
-            adapter_from_bluez = await self._async_get_device_adapter_path(
-                normalized_mac
+        # (adapter, other devices whose reservation of it this pairing takes)
+        takeover: list[tuple[str, list[str]]] = []
+        # Holds the target adapter's lock until the takeover is done, so a
+        # connect of a device losing its reservation sees it afterwards
+        async with contextlib.AsyncExitStack() as hold:
+            paired = await self._async_pair_and_trust_by_mac(
+                mac,
+                pin,
+                timeout,
+                adapter_path=adapter_path,
+                preferred_adapter=preferred_adapter,
+                takeover=takeover,
+                hold=hold,
             )
-            if adapter_from_bluez:
-                known_adapters = self._known_device_adapters(normalized_mac)
+            if paired and takeover:
+                adapter, others = takeover[0]
+                for other_mac in others:
+                    _LOGGER.info(
+                        "%s is now paired on %s (where its BLE link is); %s "
+                        "will pair on another adapter",
+                        normalized_mac,
+                        self._format_adapter(adapter),
+                        other_mac,
+                    )
+                    self._forget_device_adapter(other_mac, adapter)
+        return paired
 
-        existing_adapter = known_adapters[0] if known_adapters else None
+    def _select_pairing_adapter(
+        self,
+        normalized_mac: str,
+        adapter_path: str | None,
+        preferred_adapter: str | None,
+        takeover: list[tuple[str, list[str]]] | None,
+    ) -> str:
+        """Choose the adapter to pair a device on."""
+        known_adapters = self._known_device_adapters(normalized_mac)
         reserved_adapters = self._adapters_reserved_for_other_devices(normalized_mac)
-
-        busy_error = (
-            "All Bluetooth adapters are currently connected to other devices. "
-            "Disconnect one before pairing another speaker."
-        )
 
         target_adapter: str | None
         if adapter_path:
@@ -1964,7 +1978,7 @@ class BluetoothManager:
                 raise RuntimeError(f"Adapter {adapter_path} is not available")
             occupant = self._adapter_connections.get(adapter_path)
             if occupant and occupant != normalized_mac:
-                raise RuntimeError(busy_error)
+                raise RuntimeError(_ADAPTERS_BUSY_ERROR)
             if adapter_path in reserved_adapters:
                 adapter_label = self._adapter_label(adapter_path)
                 raise RuntimeError(
@@ -2005,8 +2019,85 @@ class BluetoothManager:
             if candidate is None:
                 candidate = self._find_available_adapter(normalized_mac)
                 if candidate is None:
-                    raise RuntimeError(busy_error)
+                    raise RuntimeError(_ADAPTERS_BUSY_ERROR)
             target_adapter = candidate
+        return target_adapter
+
+    async def _async_pair_and_trust_by_mac(
+        self,
+        mac: str,
+        pin: str,
+        timeout: float = 30.0,
+        *,
+        adapter_path: str | None = None,
+        preferred_adapter: str | None = None,
+        takeover: list[tuple[str, list[str]]] | None = None,
+        hold: contextlib.AsyncExitStack,
+    ) -> bool:
+        """Pair and trust a Bluetooth device by MAC address using D-Bus agent.
+
+        This method registers a D-Bus agent to handle PIN code requests,
+        then initiates pairing with the device. If not running as root,
+        it will attempt to use sudo to elevate privileges only for the
+        pairing operation.
+
+        Note: Some devices (like Animated Skelly) may time out with automated
+        pairing because they don't properly request the PIN from the agent.
+        For such devices, manual pairing may be required:
+            bluetoothctl
+            > pair MAC_ADDRESS
+            > (enter PIN when prompted)
+
+        Args:
+            mac: MAC address of the device to pair (format: XX:XX:XX:XX:XX:XX)
+            pin: PIN code for pairing
+            timeout: Maximum time to wait for pairing to complete
+            adapter_path: Optional adapter path override
+            preferred_adapter: Adapter to use if its live slot is free, e.g.
+                the one the device's BLE link is on. An idle device that has
+                it reserved gives it up and pairs elsewhere next time.
+            takeover: Filled with (adapter, devices whose reservation of it
+                this pairing takes)
+            hold: Gets the target adapter's lock, held until it closes
+
+        Returns:
+            True if pairing and trust successful, False otherwise
+
+        Raises:
+            RuntimeError: If D-Bus not available or pairing fails
+        """
+        normalized_mac = self._normalize_mac(mac)
+        await self._async_refresh_adapters()
+
+        known_adapters = self._known_device_adapters(normalized_mac)
+        if not known_adapters:
+            adapter_from_bluez = await self._async_get_device_adapter_path(
+                normalized_mac
+            )
+            if adapter_from_bluez:
+                known_adapters = self._known_device_adapters(normalized_mac)
+
+        existing_adapter = known_adapters[0] if known_adapters else None
+
+        # Another device's connect may take the chosen adapter while this
+        # waits for its lock: then choose again
+        for _attempt in range(len(self._adapter_paths) + 1):
+            if takeover is not None:
+                takeover.clear()
+            target_adapter = self._select_pairing_adapter(
+                normalized_mac, adapter_path, preferred_adapter, takeover
+            )
+            slot_lock = self._adapter_slot_lock(target_adapter)
+            await slot_lock.acquire()
+            if self._adapter_connections.get(target_adapter) in (
+                None,
+                normalized_mac,
+            ):
+                hold.callback(slot_lock.release)
+                break
+            slot_lock.release()
+        else:
+            raise RuntimeError(_ADAPTERS_BUSY_ERROR)
 
         adapter_label = self._adapter_label(target_adapter)
         if existing_adapter and existing_adapter != target_adapter:
@@ -2036,14 +2127,13 @@ class BluetoothManager:
         agent_path = "/org/bluez/agent_skelly"
         bus: MessageBus | None = None
         agent_manager: Any | None = None
-        agent: PairingAgent | None = None
 
         try:
             bus = await self._async_connect_pairing_bus()
-            agent_manager, agent = await self._async_register_pairing_agent(
+            # The bus keeps the exported agent alive until it disconnects
+            agent_manager, _agent = await self._async_register_pairing_agent(
                 bus, agent_path, pin
             )
-            self._active_pairing_agent = agent
             adapter, _ = await self._async_prepare_adapter_for_pairing(
                 bus, target_adapter, adapter_label
             )
@@ -2100,7 +2190,6 @@ class BluetoothManager:
 
                 with contextlib.suppress(Exception):
                     await run_discovery_call(close_bus)
-            self._active_pairing_agent = None
 
     async def connect_by_name(
         self, device_name: str, pin: str, *, preferred_adapter: str | None = None
@@ -2155,6 +2244,15 @@ class BluetoothManager:
             > pair <MAC>
             > <enter PIN when prompted>
         """
+        async with self._device_lock(self._normalize_mac(mac)):
+            return await self._async_connect_by_mac(
+                mac, pin, preferred_adapter=preferred_adapter
+            )
+
+    async def _async_connect_by_mac(
+        self, mac: str, pin: str, *, preferred_adapter: str | None = None
+    ) -> bool:
+        """Connect to a paired device; the caller holds the device's lock."""
         _LOGGER.info("Attempting to connect to device by MAC: %s", mac)
         normalized_mac = self._normalize_mac(mac)
 
@@ -2166,45 +2264,58 @@ class BluetoothManager:
         if await self._async_confirm_existing_connection(normalized_mac, mac):
             return True
 
-        (
-            ordered_candidates,
-            candidate_interfaces,
-        ) = await self._async_get_paired_adapter_interfaces(normalized_mac)
+        # While this waits for the chosen adapter's lock, another device may
+        # connect on it or a pairing may take its reservation: then choose
+        # again
+        for _attempt in range(3):
+            (
+                ordered_candidates,
+                candidate_interfaces,
+            ) = await self._async_get_paired_adapter_interfaces(normalized_mac)
 
-        if not ordered_candidates:
-            error_msg = (
-                f"Device {mac} is NOT paired. You must manually pair it first "
-                f"(typically via bluetoothctl -> pair {mac} -> enter PIN: {pin} when prompted)"
-            )
-            _LOGGER.error(error_msg)
-            raise RuntimeError(error_msg)
+            if not ordered_candidates:
+                error_msg = (
+                    f"Device {mac} is NOT paired. You must manually pair it first "
+                    f"(typically via bluetoothctl -> pair {mac} -> enter PIN: {pin} when prompted)"
+                )
+                _LOGGER.error(error_msg)
+                raise RuntimeError(error_msg)
 
-        if preferred_adapter in ordered_candidates:
-            ordered_candidates.remove(preferred_adapter)
-            ordered_candidates.insert(0, preferred_adapter)
-        adapter_path = ordered_candidates[0]
-        device, device_props = candidate_interfaces[adapter_path]
+            if preferred_adapter in ordered_candidates:
+                ordered_candidates.remove(preferred_adapter)
+                ordered_candidates.insert(0, preferred_adapter)
+            adapter_path = ordered_candidates[0]
+            async with self._adapter_slot_lock(adapter_path):
+                if adapter_path not in self._known_device_adapters(
+                    normalized_mac
+                ) or self._adapter_connections.get(adapter_path) not in (
+                    None,
+                    normalized_mac,
+                ):
+                    continue
+                device, device_props = candidate_interfaces[adapter_path]
+                return await self._async_connect_on_adapter(
+                    normalized_mac, mac, pin, adapter_path, device, device_props
+                )
+        raise RuntimeError(
+            f"Could not get an adapter for {mac}: the adapters it is paired on "
+            "kept changing; try connecting again"
+        )
+
+    async def _async_connect_on_adapter(
+        self,
+        normalized_mac: str,
+        mac: str,
+        pin: str,
+        adapter_path: str,
+        device: Any,
+        device_props: Any,
+    ) -> bool:
+        """Connect a paired device on one adapter.
+
+        The caller holds the device's lock and the adapter's lock.
+        """
         adapter_display = self._format_adapter(adapter_path)
-
-        occupant_mac = self._adapter_connections.get(adapter_path)
-        if occupant_mac and occupant_mac != normalized_mac:
-            occupant_display: str = occupant_mac
-            for device_info in self._connected_devices.values():
-                device_mac = device_info.mac
-                if device_mac and self._normalize_mac(device_mac) == occupant_mac:
-                    occupant_display = (
-                        f"{device_info.name} ({device_mac})"
-                        if device_info.name
-                        else device_mac
-                    )
-                    break
-
-            error_msg = (
-                f"{adapter_display} is already connected to {occupant_display}. "
-                "Disconnect it before connecting another speaker."
-            )
-            _LOGGER.error(error_msg)
-            raise RuntimeError(error_msg)
 
         try:
             paired = await self._async_device_property(device_props, "Paired")
@@ -2347,8 +2458,12 @@ class BluetoothManager:
                     success = False
             return success
 
-        # Disconnect specific device
-        mac = self._normalize_mac(mac)
+        normalized_mac = self._normalize_mac(mac)
+        async with self._device_lock(normalized_mac):
+            return await self._async_disconnect(normalized_mac)
+
+    async def _async_disconnect(self, mac: str) -> bool:
+        """Disconnect one device; the caller holds the device's lock."""
         device_info = self._connected_devices.get(mac)
 
         if device_info is None:

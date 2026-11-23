@@ -22,6 +22,12 @@ PROXY_POLL_ERROR_LIMIT = 3
 # server allows a sudo pairing timeout + 45 s, so this must be more.
 PAIRING_HTTP_MARGIN = 60
 
+# Seconds a connect request may take beyond its own timeout. The REST server
+# runs one pairing or connect per Bluetooth adapter, so a connect may first
+# wait behind another Skelly's pairing (30 s pairing timeout + 45 s) or
+# connect on the same adapter.
+CONNECT_HTTP_MARGIN = 90
+
 
 __all__ = ["ConnectionLostError", "SkellyClient"]
 
@@ -1223,7 +1229,7 @@ class SkellyClient:
         """
         try:
             logger.info("Connecting to paired device by MAC address: %s", mac_address)
-            http_timeout = timeout + 5  # Connection should be quick after pairing
+            http_timeout = timeout + CONNECT_HTTP_MARGIN
             timeout_config = aiohttp.ClientTimeout(total=http_timeout)
             session = self._get_rest_session()
             async with session.post(
