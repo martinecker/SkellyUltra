@@ -467,27 +467,49 @@ class BluetoothManager:
 
         return self._adapter_interfaces[adapter_path], self._adapter_props[adapter_path]
 
-    async def _async_find_device_path(self, mac: str) -> str | None:
-        """Return the BlueZ object path for the given MAC address."""
+    async def _async_device_objects(
+        self, normalized_mac: str
+    ) -> list[tuple[str, str | None, bool, bool]]:
+        """Return BlueZ's objects for the device, best first.
 
-        normalized_mac = self._normalize_mac(mac)
+        Each is (path, adapter path, paired, connected). BlueZ has one object
+        per adapter that has seen the device, including temporary unpaired
+        ones from discovery, so a connected object comes first, then paired
+        ones, then the rest, each group in BlueZ's order.
+        """
         obj_manager = await self._async_get_object_manager()
         objects = await obj_manager.call_get_managed_objects()
+        found: list[tuple[str, str | None, bool, bool]] = []
         for path, interfaces in objects.items():
             device_props = interfaces.get("org.bluez.Device1")
             if not device_props:
                 continue
-            address_variant = device_props.get("Address")
-            address = self._variant_value(address_variant) if address_variant else None
-            if address and address.upper() == normalized_mac:
-                adapter_variant = device_props.get("Adapter")
-                adapter_path = (
-                    self._variant_value(adapter_variant) if adapter_variant else None
-                )
-                if adapter_path:
-                    self._remember_device_adapter(normalized_mac, adapter_path)
-                return path
-        return None
+            address = self._variant_value(device_props.get("Address"))
+            if not address or address.upper() != normalized_mac:
+                continue
+            adapter_path = self._variant_value(device_props.get("Adapter"))
+            paired = bool(self._variant_value(device_props.get("Paired")))
+            connected = bool(self._variant_value(device_props.get("Connected")))
+            found.append((path, adapter_path or None, paired, connected))
+        found.sort(key=lambda obj: (not obj[3], not obj[2]))
+        return found
+
+    async def _async_find_device_path(self, mac: str) -> str | None:
+        """Return the BlueZ object path for the MAC, a connected or paired one first.
+
+        Remembers every adapter where the device is paired (or connected),
+        not adapters that only saw it in a discovery.
+        """
+        normalized_mac = self._normalize_mac(mac)
+        objects = await self._async_device_objects(normalized_mac)
+        for _path, adapter_path, paired, connected in objects:
+            if paired or connected:
+                self._remember_device_adapter(normalized_mac, adapter_path)
+            elif adapter_path:
+                # The bond there is gone (removed, or the device dropped it);
+                # an adapter is only remembered once pairing on it succeeded
+                self._forget_device_adapter(normalized_mac, adapter_path)
+        return objects[0][0] if objects else None
 
     async def _async_get_device_path_for_adapter(
         self, normalized_mac: str, adapter_path: str
@@ -507,30 +529,27 @@ class BluetoothManager:
         address = self._variant_value(address_variant) if address_variant else None
         if not address or address.upper() != normalized_mac:
             return None
-        self._remember_device_adapter(normalized_mac, adapter_path)
+        if self._variant_value(device_props.get("Paired")) or self._variant_value(
+            device_props.get("Connected")
+        ):
+            self._remember_device_adapter(normalized_mac, adapter_path)
         return expected_path
 
     async def _async_get_device_adapter_path(self, mac: str) -> str | None:
-        """Return adapter path associated with device if known."""
+        """Return the adapter the device is paired (or connected) on, if any.
+
+        Learns the device's adapters from BlueZ when none is known yet. An
+        adapter that only saw the device in a discovery doesn't count.
+        """
 
         normalized_mac = self._normalize_mac(mac)
         adapters = self._known_device_adapters(normalized_mac)
         if adapters:
             return adapters[0]
 
-        device_path = await self._async_find_device_path(normalized_mac)
-        if not device_path:
-            return None
-
-        bus = await self._async_get_bus()
-        introspection = await bus.introspect("org.bluez", device_path)
-        assert device_path is not None
-        proxy = bus.get_proxy_object("org.bluez", device_path, introspection)
-        device_props = self._proxy_interface(proxy, "org.freedesktop.DBus.Properties")
-        adapter_variant = await device_props.call_get("org.bluez.Device1", "Adapter")
-        adapter_path = self._variant_value(adapter_variant)
-        self._remember_device_adapter(normalized_mac, adapter_path)
-        return adapter_path
+        await self._async_find_device_path(normalized_mac)
+        adapters = self._known_device_adapters(normalized_mac)
+        return adapters[0] if adapters else None
 
     @staticmethod
     def _device_path_for_adapter(adapter_path: str, mac: str) -> str:
@@ -1725,8 +1744,12 @@ class BluetoothManager:
         except RuntimeError:
             self._forget_device_adapter(normalized_mac, target_adapter)
         else:
+            # The object on the target adapter: RemoveDevice ignores another
+            # adapter's (the device may be paired on several)
             with contextlib.suppress(DBusError):
-                await adapter.call_remove_device(device_path)
+                await adapter.call_remove_device(
+                    self._device_path_for_adapter(target_adapter, normalized_mac)
+                )
 
         self._forget_device_adapter(normalized_mac, target_adapter)
 
