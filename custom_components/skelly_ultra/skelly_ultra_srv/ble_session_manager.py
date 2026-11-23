@@ -978,6 +978,13 @@ class BLESessionManager:
             if session.address.upper() == address and session.is_connected
         ]
 
+    def _link_owned(self, address: str) -> bool:
+        """Return True if a session or a connect in progress uses address's link.
+
+        A connect in progress may own a link that no session holds yet.
+        """
+        return bool(self._live_session_ids(address) or self._connecting.get(address))
+
     async def _disconnect_stale_bluez_link(self, address: str) -> bool:
         """Drop a BlueZ connection to address that no session owns.
 
@@ -1010,6 +1017,10 @@ class BLESessionManager:
                 connected = props.get("Connected")
                 if not connected or not connected.value:
                     continue
+                if self._link_owned(address):
+                    # A connect started while BlueZ was asked: it's its link
+                    _LOGGER.debug("Keeping the link to %s: now in use", address)
+                    return dropped
 
                 _LOGGER.warning(
                     "Device %s is connected in BlueZ (%s) but not by any session, "
@@ -1172,7 +1183,7 @@ class BLESessionManager:
                     timeout,
                     address,
                 )
-                if not self._live_session_ids(address):
+                if not self._link_owned(address):
                     try:
                         await self._disconnect_stale_bluez_link(address)
                     except Exception:

@@ -338,3 +338,82 @@ async def test_a_failed_connect_alone_disconnects(monkeypatch) -> None:
 
     assert "disconnect" in created[0].calls
     assert manager._connecting == {}
+
+
+@pytest.mark.parametrize("connects_in_progress", [0, 1])
+async def test_a_connect_in_progress_keeps_its_link_from_stale_cleanup(
+    connects_in_progress,
+) -> None:
+    """A second connect to an uncached device must not drop the first's link.
+
+    The first connect owns a BlueZ link that no session holds yet; with no
+    connect in progress, such a link is stale and gets dropped.
+    """
+    manager = BLESessionManager()
+    if connects_in_progress:
+        manager._connecting[ADDRESS] = connects_in_progress
+    dropped: list[str] = []
+
+    async def drop_stale_link(address: str) -> bool:
+        dropped.append(address)
+        return True
+
+    async def not_seen(*args) -> None:
+        return None
+
+    manager._disconnect_stale_bluez_link = drop_stale_link
+    manager._wait_for_device = not_seen
+    with pytest.raises(RuntimeError):
+        await manager.create_session(ADDRESS, "", timeout=0)
+
+    assert dropped == ([] if connects_in_progress else [ADDRESS])
+
+
+class Value:
+    def __init__(self, value) -> None:
+        self.value = value
+
+
+class StaleLinkBus:
+    """System bus on which BlueZ reports ADDRESS connected.
+
+    A connect to ADDRESS starts while GetManagedObjects is answered.
+    """
+
+    def __init__(self, manager: BLESessionManager) -> None:
+        self.manager = manager
+        self.members: list[str] = []
+
+    async def connect(self) -> "StaleLinkBus":
+        return self
+
+    async def call(self, message):
+        self.members.append(message.member)
+        self.manager._connecting[ADDRESS] = 1
+        reply = type("Reply", (), {})()
+        reply.message_type = ble_session_manager.MessageType.METHOD_RETURN
+        reply.body = [
+            {
+                "/org/bluez/hci0/dev_AA_BB_CC_DD_EE_FF": {
+                    "org.bluez.Device1": {
+                        "Address": Value(ADDRESS),
+                        "Connected": Value(True),
+                    }
+                }
+            }
+        ]
+        return reply
+
+    def disconnect(self) -> None:
+        pass
+
+
+async def test_stale_cleanup_keeps_a_link_a_connect_took_meanwhile(
+    monkeypatch,
+) -> None:
+    manager = BLESessionManager()
+    bus = StaleLinkBus(manager)
+    monkeypatch.setattr(ble_session_manager, "MessageBus", lambda **kwargs: bus)
+
+    assert not await manager._disconnect_stale_bluez_link(ADDRESS)
+    assert bus.members == ["GetManagedObjects"]
