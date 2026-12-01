@@ -283,6 +283,7 @@ class SkellyUltraServer:
         self._live_addresses: dict[str, str] = {}
         self.ble_manager.set_live_constraints_provider(self._live_constraints)
         self.ble_manager.set_audio_adapters_provider(self._audio_adapters)
+        self.bt_manager.set_link_lost_callback(self._on_live_link_lost)
         self.app = web.Application(middlewares=[cors_middleware])
         self.app["upload_dir"] = Path(tempfile.mkdtemp(prefix="skelly_audio_"))
         # Uploaded files whose play request is still being handled
@@ -1599,6 +1600,34 @@ class SkellyUltraServer:
         _LOGGER.info("BLE session manager started")
         await self.bt_manager.start_background_scanner()
         _LOGGER.info("Bluetooth Classic background scanner started")
+        try:
+            await self.bt_manager.start_link_watch()
+        except Exception:
+            # Then only the scanner's stale check notices dropped links
+            _LOGGER.exception("Could not watch for dropped live links")
+
+    async def _on_live_link_lost(self, mac: str) -> None:
+        """End playback and the keep-alive on a Skelly whose live link dropped.
+
+        pw-play doesn't notice its sink going away: it played the rest of the
+        clip into nothing (or PipeWire moved it to another speaker), and
+        status reported the Skelly as playing all that time.
+        """
+        if self._shutting_down:
+            return
+        if self.audio_player.is_playing(mac):
+            _LOGGER.info("Stopping playback on %s, as its live link dropped", mac)
+        await self.audio_player.stop(mac)
+        await self.audio_player.stop_keepalive(mac)
+        # A play without a target went to the default sink, which may well
+        # have been this Skelly; there is no telling which speaker it was
+        if self.audio_player.is_playing("default"):
+            _LOGGER.info(
+                "Stopping playback on the default sink, as the live link of %s "
+                "dropped",
+                mac,
+            )
+            await self.audio_player.stop("default")
 
     async def _set_sink_volume_when_ready(self, mac: str) -> None:
         """Set the device's sink to full volume once PipeWire has set it up.
@@ -1655,6 +1684,7 @@ class SkellyUltraServer:
         """
         self._shutting_down = True
         steps = (
+            (self.bt_manager.stop_link_watch, "Live link watch stopped"),
             (self._cancel_volume_tasks, "Volume tasks ended"),
             (self._stop_audio, "Audio playback stopped and uploaded files deleted"),
             (

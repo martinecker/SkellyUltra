@@ -8,10 +8,11 @@ import logging
 import os
 import sys
 import traceback
+from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from dbus_next import BusType, Variant
+from dbus_next import BusType, Message, MessageType, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError, InterfaceNotFoundError
 from dbus_next.service import ServiceInterface, method, signal
@@ -35,6 +36,13 @@ STALE_CHECK_MAX_GAP = 60.0
 SUDO_PAIRING_MARGIN = 15.0
 # Longest discovery before pairing a device that isn't paired yet
 PAIRING_DISCOVERY_TIME = 8.0
+# D-Bus match rule for the signal BlueZ sends when a device's properties,
+# such as Connected, change
+_DEVICE_CHANGED_RULE = (
+    "type='signal',sender='org.bluez',"
+    "interface='org.freedesktop.DBus.Properties',"
+    "member='PropertiesChanged',arg0='org.bluez.Device1'"
+)
 _ADAPTERS_BUSY_ERROR = (
     "All Bluetooth adapters are currently connected to other devices. "
     "Disconnect one before pairing another speaker."
@@ -239,6 +247,11 @@ class BluetoothManager:
         self._background_tasks: set[asyncio.Task] = set()
         # MAC -> (first, latest) check that found the connection stale
         self._stale_since: dict[str, tuple[float, float]] = {}
+        # Awaited with a device's MAC once its tracked link has dropped
+        self._on_link_lost: Callable[[str], Awaitable[None]] | None = None
+        # Bus the link watch listens on, while it runs
+        self._link_watch_bus: MessageBus | None = None
+        self._link_lost_tasks: set[asyncio.Task] = set()
 
     @staticmethod
     def _normalize_mac(mac: str) -> str:
@@ -640,6 +653,150 @@ class BluetoothManager:
             self._scanner_paused = False
             _LOGGER.info("Resuming background Bluetooth scanner")
             await self.start_background_scanner()
+
+    def set_link_lost_callback(
+        self, callback: Callable[[str], Awaitable[None]] | None
+    ) -> None:
+        """Set what to await with a device's MAC once its link has dropped."""
+        self._on_link_lost = callback
+
+    async def start_link_watch(self) -> None:
+        """Notice right away when BlueZ reports a tracked device disconnected.
+
+        The stale-connection check only runs with the background scanner,
+        which is paused while audio plays: a Skelly that dropped its link
+        then still counted as connected (and playing) until the clip ended.
+        """
+        bus = await self._async_get_bus()
+        # The watch lives on the cached bus, which is never replaced today;
+        # should it be, the watch has to be set up on the new one
+        if self._link_watch_bus is bus:
+            return
+        reply = await bus.call(
+            Message(
+                destination="org.freedesktop.DBus",
+                path="/org/freedesktop/DBus",
+                interface="org.freedesktop.DBus",
+                member="AddMatch",
+                signature="s",
+                body=[_DEVICE_CHANGED_RULE],
+            )
+        )
+        if reply is not None and reply.message_type == MessageType.ERROR:
+            raise RuntimeError(
+                f"Could not watch Bluetooth links: {reply.error_name} {reply.body}"
+            )
+        bus.add_message_handler(self._on_bus_message)
+        self._link_watch_bus = bus
+        _LOGGER.debug("Watching BlueZ for dropped links")
+
+    async def stop_link_watch(self) -> None:
+        """Stop watching for dropped links and end the pending handlers."""
+        bus, self._link_watch_bus = self._link_watch_bus, None
+        if bus is not None:
+            bus.remove_message_handler(self._on_bus_message)
+            with contextlib.suppress(Exception):
+                await bus.call(
+                    Message(
+                        destination="org.freedesktop.DBus",
+                        path="/org/freedesktop/DBus",
+                        interface="org.freedesktop.DBus",
+                        member="RemoveMatch",
+                        signature="s",
+                        body=[_DEVICE_CHANGED_RULE],
+                    )
+                )
+        tasks = list(self._link_lost_tasks)
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _on_bus_message(self, message: Message) -> None:
+        """Hand a tracked device's Connected=false signal to a task.
+
+        Runs for every message on the bus, so it only does cheap checks and
+        never claims the message (returns None).
+        """
+        if (
+            message.message_type != MessageType.SIGNAL
+            or message.member != "PropertiesChanged"
+            or message.interface != "org.freedesktop.DBus.Properties"
+            or len(message.body) < 2
+            or message.body[0] != "org.bluez.Device1"
+        ):
+            return
+        connected = message.body[1].get("Connected")
+        if connected is None or self._variant_value(connected):
+            return
+        for mac, info in self._connected_devices.items():
+            if message.path == self._device_path_for_adapter(info.adapter_path, mac):
+                self._start_link_lost_task(
+                    self._async_handle_link_lost(mac, info.adapter_path)
+                )
+                return
+
+    def _start_link_lost_task(self, coro: Coroutine[Any, Any, None]) -> None:
+        """Run coro as a task that only stop_link_watch() cancels."""
+        task = asyncio.create_task(coro)
+        self._link_lost_tasks.add(task)
+        task.add_done_callback(self._link_lost_tasks.discard)
+
+    async def _async_drop_stale_link(self, mac: str, info: DeviceInfo) -> None:
+        """Disconnect a link the stale check found dead, and tell the owner.
+
+        info is the record the check judged: a connect that got the lock
+        first records a new one, and that fresh link is kept.
+        """
+        async with self._device_lock(mac):
+            if self._connected_devices.get(mac) is not info:
+                return
+            await self._async_disconnect(mac)
+            # Under the lock, like a drop the link watch noticed
+            if mac not in self._connected_devices:
+                await self._notify_link_lost(mac)
+
+    async def _async_handle_link_lost(self, mac: str, adapter_path: str) -> None:
+        """Forget a link BlueZ reported disconnected and tell the owner.
+
+        The link is checked again under the device's lock: a connect may
+        have brought the device back (or onto another adapter) meanwhile.
+        """
+        async with self._device_lock(mac):
+            info = self._connected_devices.get(mac)
+            if info is None or info.adapter_path != adapter_path:
+                return
+            try:
+                _, device_props = await self._async_get_device_interfaces(
+                    mac, adapter_path=adapter_path, ensure_discovered=False
+                )
+                connected = bool(
+                    await self._async_device_property(device_props, "Connected")
+                )
+            except (RuntimeError, DBusError):
+                # BlueZ removed the device object, or can't say: gone either way
+                connected = False
+            if connected:
+                return
+            _LOGGER.warning(
+                "Live link to %s on %s dropped",
+                mac,
+                self._format_adapter(adapter_path),
+            )
+            self._connected_devices.pop(mac, None)
+            self._stale_since.pop(mac, None)
+            self._free_adapters_of(mac)
+            # Under the lock, so a reconnect of the device can't start in
+            # between and lose its keep-alive to this
+            await self._notify_link_lost(mac)
+
+    async def _notify_link_lost(self, mac: str) -> None:
+        """Await the link-lost callback, logging its errors."""
+        if self._on_link_lost is None:
+            return
+        try:
+            await self._on_link_lost(mac)
+        except Exception:
+            _LOGGER.exception("Error handling the dropped link of %s", mac)
 
     def _on_scanner_task_done(self, task: asyncio.Task) -> None:
         """Restart scanner if it unexpectedly stops while allowed to run."""
@@ -1260,7 +1417,12 @@ class BluetoothManager:
                 mac,
                 "; ".join(reasons) or "unknown reason",
             )
-            await self.disconnect(mac)
+            # In a task of its own: pausing the scanner (each play, each BLE
+            # connect) cancels this one, and a play that pauses it may hold
+            # the very target lock the link-lost callback needs
+            self._start_link_lost_task(
+                self._async_drop_stale_link(normalized_mac, info)
+            )
 
     async def _discover_device_mac_by_name(self, device_name: str) -> str:
         """Discover a Bluetooth device's MAC address by name.

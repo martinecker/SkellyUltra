@@ -86,6 +86,9 @@ class FakeManager:
         if self.error:
             raise self.error
 
+    async def stop_link_watch(self) -> None:
+        pass
+
 
 def make_server(tmp_path: Path, bt_error: BaseException | None = None):
     srv = object.__new__(server_module.SkellyUltraServer)
