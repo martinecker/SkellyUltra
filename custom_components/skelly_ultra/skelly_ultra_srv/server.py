@@ -282,6 +282,7 @@ class SkellyUltraServer:
         # from requests that name both. Used to keep both links on one adapter.
         self._live_addresses: dict[str, str] = {}
         self.ble_manager.set_live_constraints_provider(self._live_constraints)
+        self.ble_manager.set_audio_adapters_provider(self._audio_adapters)
         self.app = web.Application(middlewares=[cors_middleware])
         self.app["upload_dir"] = Path(tempfile.mkdtemp(prefix="skelly_audio_"))
         # Uploaded files whose play request is still being handled
@@ -328,6 +329,18 @@ class SkellyUltraServer:
             if mac.upper() == live_address:
                 return self._adapter_name(info.adapter_path)
         return None
+
+    def _audio_adapters(self) -> set[str]:
+        """Return the adapters carrying a live (A2DP) link, e.g. {"hci0"}.
+
+        All of them count, not only those playing right now: a play without
+        targets goes to the default sink, whichever link that is.
+        """
+        return {
+            name
+            for info in self.bt_manager.get_connected_devices().values()
+            if (name := self._adapter_name(info.adapter_path))
+        }
 
     def _live_constraints(self, ble_address: str) -> LiveConstraints:
         """Tell a BLE connect where this Skelly's live link is or may go.

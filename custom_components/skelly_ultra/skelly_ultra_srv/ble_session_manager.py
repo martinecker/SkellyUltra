@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import itertools
 import logging
 import re
+from typing import Any
 import uuid
 
 from bleak import BleakClient, BleakScanner
@@ -106,12 +107,8 @@ def _adapter_of(device: BLEDevice) -> str | None:
     return path.split("/")[3]
 
 
-async def _list_adapters() -> list[str]:
-    """Return the names of the powered adapters, e.g. ["hci0", "hci1"].
-
-    An adapter that doesn't power on (e.g. a dongle whose firmware fails to
-    load) still shows up in BlueZ, but can't scan or connect.
-    """
+async def _bluez_objects() -> dict[str, dict[str, dict[str, Any]]]:
+    """Return BlueZ's objects (path -> interface -> properties as Variants)."""
     bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
     try:
         reply = await bus.call(
@@ -126,8 +123,17 @@ async def _list_adapters() -> list[str]:
         bus.disconnect()
     if reply.message_type == MessageType.ERROR:
         raise RuntimeError(f"GetManagedObjects failed: {reply.body}")
+    return reply.body[0]
+
+
+async def _list_adapters() -> list[str]:
+    """Return the names of the powered adapters, e.g. ["hci0", "hci1"].
+
+    An adapter that doesn't power on (e.g. a dongle whose firmware fails to
+    load) still shows up in BlueZ, but can't scan or connect.
+    """
     adapters = []
-    for path, interfaces in reply.body[0].items():
+    for path, interfaces in (await _bluez_objects()).items():
         props = interfaces.get("org.bluez.Adapter1")
         if props is None:
             continue
@@ -325,6 +331,9 @@ class BLESessionManager:
         self._connecting: dict[str, int] = {}
         self._scanner_paused = False
         self._scanner_holds = 0  # Pending pauses (connects, playback)
+        self._playback_holds = 0  # Of those, the ones for audio playback
+        # Classic (live mode) side's adapters that carry audio, e.g. {"hci0"}
+        self._audio_adapters: Callable[[], set[str]] | None = None
         self._device_cache: dict[
             str, CachedDevice
         ] = {}  # Cache scanned devices with timestamps
@@ -416,12 +425,20 @@ class BLESessionManager:
             self._scanner_wakeup.set()
 
     async def pause_scanning(self) -> None:
-        """Pause background scanning (e.g. while audio plays on the adapter)."""
+        """Pause background scanning while audio plays."""
+        self._playback_holds += 1
         await self._pause_scanner()
 
     async def resume_scanning(self) -> None:
         """Undo one pause_scanning() call."""
+        self._playback_holds = max(0, self._playback_holds - 1)
         await self._resume_scanner()
+
+    def set_audio_adapters_provider(
+        self, provider: Callable[[], set[str]] | None
+    ) -> None:
+        """Set what tells which adapters carry audio (e.g. {"hci0"})."""
+        self._audio_adapters = provider
 
     def set_live_constraints_provider(
         self, provider: Callable[[str], LiveConstraints] | None
@@ -922,7 +939,20 @@ class BLESessionManager:
             return None
 
         _LOGGER.warning("Background scanner not running, scanning directly")
+        return await self._scan_directly(find_cached, matches, timeout)
 
+    async def _scan_directly(
+        self,
+        find_cached: Callable[[], BLEDevice | None],
+        matches: Callable[[BLEDevice], bool],
+        timeout: float,
+        *,
+        adapters: list[str] | None = None,
+    ) -> BLEDevice | None:
+        """Scan for a device outside the background scanner.
+
+        adapters: the adapters to scan on (default: BlueZ's default one).
+        """
         # Start and stop separately, so the discovery lock isn't held while
         # scanning (find_device_by_filter's stop can't be bounded from here)
         found: list[BLEDevice] = []
@@ -946,29 +976,122 @@ class BLESessionManager:
             remaining = deadline - loop.time()
             if remaining <= 0:
                 return None
-            scanner = BleakScanner(detection_callback=on_detection)
-            try:
-                await run_discovery_call(
-                    scanner.start, SCANNER_START_TIMEOUT, run_if_abandoned=False
+            scanners = [
+                BleakScanner(detection_callback=on_detection)
+                if adapter is None
+                else BleakScanner(
+                    detection_callback=on_detection, bluez={"adapter": adapter}
                 )
-            except TimeoutError:
-                # Same cleanup as for a hung background scanner start
-                await self._recover_bluez_manager()
-                raise
-            except BleakDBusError as exc:
-                if exc.dbus_error == "org.bluez.Error.InProgress":
-                    await self._recover_bluez_manager()
-                raise
+                for adapter in adapters or [None]
+            ]
+            started: list[BleakScanner] = []
             try:
+                for scanner in scanners:
+                    # Before the start: run_discovery_call may still finish
+                    # it after a cancel, and stopping an idle one is harmless
+                    started.append(scanner)
+                    try:
+                        await run_discovery_call(
+                            scanner.start,
+                            SCANNER_START_TIMEOUT,
+                            run_if_abandoned=False,
+                        )
+                    except TimeoutError:
+                        # Same cleanup as for a hung background scanner start
+                        await self._recover_bluez_manager()
+                        raise
+                    except BleakDBusError as exc:
+                        if exc.dbus_error == "org.bluez.Error.InProgress":
+                            await self._recover_bluez_manager()
+                        raise
                 with contextlib.suppress(TimeoutError):
-                    async with asyncio.timeout(remaining):
+                    async with asyncio.timeout(max(0.0, deadline - loop.time())):
                         await seen.wait()
             finally:
-                try:
-                    await run_discovery_call(scanner.stop, SCANNER_START_TIMEOUT)
-                except Exception:  # noqa: BLE001 - best effort
-                    _LOGGER.debug("Stopping the direct BLE scan failed", exc_info=True)
+                for scanner in started:
+                    try:
+                        await run_discovery_call(scanner.stop, SCANNER_START_TIMEOUT)
+                    except Exception:  # noqa: BLE001 - best effort
+                        _LOGGER.debug(
+                            "Stopping the direct BLE scan failed", exc_info=True
+                        )
         return found[0] if found else None
+
+    async def _find_during_playback(
+        self, address: str, known_objects: dict[str, BLEDevice], timeout: float
+    ) -> BLEDevice | None:
+        """Find a device to connect while scanning is paused for playback.
+
+        Scanning on an adapter that carries audio makes it stutter. A device
+        that was connected before still has its BlueZ object, which bleak can
+        connect through without a scan (the controller looks for the device
+        while connecting). BlueZ removes an unpaired device's object some
+        30 s after it disconnected; then scan briefly on the adapters that
+        carry no audio, if any. known_objects: see _known_bluez_devices();
+        the adapter of the device's last session is preferred.
+        """
+        if known_objects:
+            last = self._last_adapter.get(address)
+            device = known_objects.get(last) if last else None
+            device = device or known_objects[min(known_objects)]
+            _LOGGER.info(
+                "Audio is playing: connecting %s through its BlueZ object on %s "
+                "without a scan",
+                address,
+                _adapter_of(device),
+            )
+            return device
+
+        audio: set[str] = set()
+        if self._audio_adapters is not None:
+            try:
+                audio = self._audio_adapters()
+            except Exception:
+                _LOGGER.exception("Could not get the adapters carrying audio")
+                audio = set(self._scanners)
+        quiet = sorted(set(self._scanners) - audio)
+        if not quiet:
+            _LOGGER.warning(
+                "Audio is playing on every adapter, so %s can't be scanned for "
+                "until it ends",
+                address,
+            )
+            return None
+        _LOGGER.info(
+            "Audio is playing: scanning for %s on %s only", address, ", ".join(quiet)
+        )
+        return await self._scan_directly(
+            lambda: None,
+            lambda d: d.address.upper() == address,
+            timeout,
+            adapters=quiet,
+        )
+
+    async def _known_bluez_devices(self, address: str) -> dict[str, BLEDevice]:
+        """Return address's existing BlueZ objects as BLEDevices, by adapter.
+
+        Only adapters with a background scanner (powered ones) count. Empty
+        if BlueZ can't be asked.
+        """
+        try:
+            objects = await _bluez_objects()
+        except Exception:  # Then scanning is all that's left
+            _LOGGER.debug("Could not look up %s in BlueZ", address, exc_info=True)
+            return {}
+        found: dict[str, BLEDevice] = {}
+        for path, interfaces in objects.items():
+            props = interfaces.get("org.bluez.Device1")
+            if not props or "Address" not in props:
+                continue
+            if props["Address"].value.upper() != address:
+                continue
+            values = {key: variant.value for key, variant in props.items()}
+            name = values.get("Alias") or values.get("Name")
+            device = BLEDevice(address, name, {"path": path, "props": values})
+            adapter = _adapter_of(device)
+            if adapter in self._scanners:
+                found[adapter] = device
+        return found
 
     def _live_session_ids(self, address: str) -> list[str]:
         """Return ids of this server's sessions still connected to address."""
@@ -1061,14 +1184,20 @@ class BLESessionManager:
         return message
 
     async def _choose_connect_device(
-        self, address: str, fallback: BLEDevice, deadline: float
+        self,
+        address: str,
+        fallback: BLEDevice,
+        deadline: float,
+        known_objects: dict[str, BLEDevice] | None = None,
     ) -> BLEDevice:
         """Return the device object of the adapter to connect address through.
 
         Each adapter has its own BlueZ object for a device, and connecting
         through an object uses that adapter. See adapter_selection for how
         the adapter is chosen. Falls back to `fallback` (any adapter).
-        Waits no longer than deadline (event loop time).
+        Waits no longer than deadline (event loop time). known_objects: the
+        device's BlueZ objects by adapter, used for the chosen adapter if it
+        hasn't seen the device while audio plays (nothing scans then).
         """
         loop = asyncio.get_running_loop()
         connected = self._connected_session(address)
@@ -1112,8 +1241,20 @@ class BLESessionManager:
             sighting = cached.sightings.get(choice.adapter) if cached else None
             if sighting is not None or loop.time() >= deadline:
                 break
+            if self._playback_holds:
+                # Nothing scans while audio plays
+                break
             # A pinned adapter that hasn't seen the device yet
             await asyncio.sleep(0.5)
+        if sighting is None and known_objects and choice.adapter in known_objects:
+            _LOGGER.info(
+                "Connecting %s via %s: %s (through its BlueZ object, as audio "
+                "is playing)",
+                address,
+                choice.adapter,
+                choice.reason,
+            )
+            return known_objects[choice.adapter]
         if sighting is None:
             _LOGGER.warning(
                 "Wanted %s for %s (%s), but it hasn't seen the device; using %s",
@@ -1151,6 +1292,8 @@ class BLESessionManager:
         """
         # Discover device or use provided address
         device: BLEDevice | None = None
+        # Adapter -> the device's BlueZ object there, if looked up
+        known_objects: dict[str, BLEDevice] = {}
         # Finding the device and its adapter share timeout; connecting has
         # its own (HA waits 2 * timeout + 10 s for the whole request)
         find_deadline = asyncio.get_running_loop().time() + max(timeout, 0)
@@ -1190,14 +1333,27 @@ class BLESessionManager:
                         _LOGGER.debug(
                             "Could not check BlueZ for a stale link", exc_info=True
                         )
-                device = await self._wait_for_device(
-                    find_cached_by_address,
-                    lambda d: d.address.upper() == address,
-                    timeout,
-                )
+                if self._playback_holds:
+                    # Nothing fills the cache while audio plays
+                    known_objects = await self._known_bluez_devices(address)
+                    device = await self._find_during_playback(
+                        address, known_objects, timeout
+                    )
+                else:
+                    device = await self._wait_for_device(
+                        find_cached_by_address,
+                        lambda d: d.address.upper() == address,
+                        timeout,
+                    )
                 if not device:
                     raise RuntimeError(self._device_not_found_message(address))
-            device = await self._choose_connect_device(address, device, find_deadline)
+            if self._playback_holds and not known_objects:
+                # Also for a cached device: its adapter may not be the one
+                # wanted, and nothing scans the others while audio plays
+                known_objects = await self._known_bluez_devices(address)
+            device = await self._choose_connect_device(
+                address, device, find_deadline, known_objects
+            )
         else:
             # Discover device by name (fallback - shouldn't normally be used)
             _LOGGER.warning(
