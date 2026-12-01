@@ -96,6 +96,10 @@ RSSI_AVERAGING = 0.3
 # How long a connect waits for every scanning adapter to report the device,
 # so the adapter is chosen from all of them
 ADAPTER_REPORT_GRACE = 2.0
+# How long a session whose BLE link dropped stays listed, so a request
+# already on its way gets "disconnected" rather than "Invalid session_id"
+# (clients treat both as the session being lost)
+DROPPED_SESSION_GRACE = 5.0
 
 
 def _adapter_of(device: BLEDevice) -> str | None:
@@ -338,6 +342,8 @@ class BLESessionManager:
             str, CachedDevice
         ] = {}  # Cache scanned devices with timestamps
         self._device_cache_timeout = 120  # Remove devices not seen in 2 minutes
+        # Removals of sessions whose link dropped (see _remove_dropped_session)
+        self._dropped_session_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
         """Start the session manager and background tasks."""
@@ -350,6 +356,12 @@ class BLESessionManager:
 
     async def stop(self) -> None:
         """Stop the session manager and disconnect all sessions."""
+        # The sessions they would remove are closed below anyway
+        dropped_tasks = list(self._dropped_session_tasks)
+        for task in dropped_tasks:
+            task.cancel()
+        await asyncio.gather(*dropped_tasks, return_exceptions=True)
+
         if self._scanner_task:
             self._scanner_task.cancel()
             try:
@@ -1394,8 +1406,15 @@ class BLESessionManager:
                 session_id[:8],
                 discovered_address,
             )
-            if session_ref[0]:
-                session_ref[0].mark_disconnected()
+            session = session_ref[0]
+            if session:
+                session.mark_disconnected()
+            # Not for a session closed already (a deliberate disconnect ends
+            # up here too)
+            if session and self._sessions.get(session.session_id) is session:
+                task = asyncio.create_task(self._remove_dropped_session(session))
+                self._dropped_session_tasks.add(task)
+                task.add_done_callback(self._dropped_session_tasks.discard)
 
         # Pause background scanner to avoid connection conflicts. Resumed in
         # the finally below, also when the request is cancelled (HA gave up
@@ -1795,6 +1814,35 @@ class BLESessionManager:
             other.mark_disconnected()
             await self._close_session_client(other)
 
+    async def _remove_dropped_session(self, session: BLESession) -> None:
+        """Remove a session shortly after its BLE link dropped.
+
+        Clients don't close such a session (HA just connects a new one), so
+        it stayed listed until the idle cleanup, and a request that omits
+        session_id failed meanwhile, as there were two sessions.
+        """
+        await asyncio.sleep(DROPPED_SESSION_GRACE)
+        if self._sessions.get(session.session_id) is not session:
+            return  # Closed meanwhile
+        if self._link_up(session):
+            return  # Not down after all; the idle cleanup handles it
+        del self._sessions[session.session_id]
+        _LOGGER.info(
+            "Removing BLE session %s: its link to %s dropped",
+            session.session_id,
+            session.address,
+        )
+        # The client's link is down, so this only closes its D-Bus connection
+        await self._close_session_client(session)
+
+    @staticmethod
+    def _client_connected(client: BleakClient) -> bool:
+        """Return the client's own connection state, False if unreadable."""
+        try:
+            return bool(client.is_connected)
+        except Exception:  # noqa: BLE001 - treat as down
+            return False
+
     @staticmethod
     def _link_up(session: BLESession) -> bool:
         """Return True if a session's BLE link may still be up.
@@ -1804,18 +1852,34 @@ class BLESessionManager:
         """
         if session.is_connected:
             return True
+        return BLESessionManager._client_connected(session.client)
+
+    @staticmethod
+    async def _stop_notify(client: BleakClient) -> None:
+        """Stop the client's notifications, unless its link is down.
+
+        A dropped link ended them already, and bleak then has no services
+        left to look the characteristic up in (stop_notify raises).
+        """
         try:
-            return bool(session.client.is_connected)
-        except Exception:  # noqa: BLE001 - treat as down
-            return False
+            connected = bool(client.is_connected)
+        except Exception:  # noqa: BLE001 - unreadable: try stopping anyway
+            connected = True
+        if not connected:
+            return
+        try:
+            await client.stop_notify(NOTIFY_UUID)
+        except Exception:
+            _LOGGER.debug("Error stopping notifications", exc_info=True)
 
     @staticmethod
     async def _close_session_client(session: BLESession) -> None:
-        """Stop notifications and disconnect a session's client."""
-        try:
-            await session.client.stop_notify(NOTIFY_UUID)
-        except Exception:
-            _LOGGER.debug("Error stopping notifications", exc_info=True)
+        """Stop notifications and disconnect a session's client.
+
+        For a client whose link is down, disconnect() only closes its D-Bus
+        connection (bleak sends no Disconnect then).
+        """
+        await BLESessionManager._stop_notify(session.client)
 
         try:
             await session.client.disconnect()
@@ -1832,10 +1896,7 @@ class BLESessionManager:
         """
         session.mark_disconnected()
         client = session.client
-        try:
-            await client.stop_notify(NOTIFY_UUID)
-        except Exception:
-            _LOGGER.debug("Error stopping notifications", exc_info=True)
+        await self._stop_notify(client)
         self._release_client(client, session.session_id)
 
     @staticmethod
