@@ -264,6 +264,9 @@ class BLESession:
         self.notification_buffer: asyncio.Queue[RawNotification] = asyncio.Queue(
             maxsize=200
         )
+        # Taken from the buffer by a poll that was then cancelled: delivered
+        # first by the next poll
+        self.undelivered: list[RawNotification] = []
         self._sequence = 0
         self.created_at = datetime.now(UTC)
         self.last_activity = datetime.now(UTC)
@@ -1625,8 +1628,9 @@ class BLESessionManager:
 
         Args:
             session_id: Session identifier
-            since: Last sequence number client has seen (only echoed back in
-                error responses; delivered notifications are removed instead)
+            since: Last sequence number client has seen (only echoed back as
+                next_sequence when there is nothing new; delivered
+                notifications are removed from the buffer instead)
             timeout: Maximum time to wait for notifications
 
         Returns:
@@ -1650,17 +1654,12 @@ class BLESessionManager:
         # once (notifications themselves don't count, see create_session)
         session.last_activity = datetime.now(UTC)
 
-        notifications = []
-
-        # First, hand out everything already buffered, removing it from the
-        # queue so each notification is delivered exactly once. `since` is not
-        # used to filter: clients disagree on whether it means the last
-        # sequence seen (HA) or the next one expected (web controller), and
-        # anything still buffered has not been delivered yet either way.
-        while not session.notification_buffer.empty():
-            notifications.append(session.notification_buffer.get_nowait())
-
-        # If we have notifications, return immediately
+        # Hand out everything already buffered, removing it from the queue so
+        # each notification is delivered exactly once. `since` is not used to
+        # filter: clients disagree on whether it means the last sequence seen
+        # (HA) or the next one expected (web controller), and anything still
+        # buffered has not been delivered yet either way.
+        notifications = self._drain(session)
         if notifications:
             _LOGGER.info(
                 "[BLE SESSION %s] Returning %d buffered notifications (since=%d, sequences=%s)",
@@ -1669,85 +1668,77 @@ class BLESessionManager:
                 since,
                 [n.sequence for n in notifications],
             )
-            return {
-                "notifications": [
-                    {
-                        "sequence": n.sequence,
-                        "timestamp": n.timestamp,
-                        "sender": n.sender,
-                        "data": n.data.hex().upper(),  # Convert bytes to hex string
-                    }
-                    for n in notifications
-                ],
-                "next_sequence": notifications[-1].sequence + 1,
-                "has_more": not session.notification_buffer.empty(),
-            }
+            return self._notifications_payload(session, notifications, since)
 
-        # Otherwise, wait for new notifications (long-poll)
+        # Nothing buffered: wait for a notification or a dropped link
         _LOGGER.debug(
-            "[BLE SESSION %s] Long-polling for notifications (timeout: %.1fs, connected: %s)",
+            "[BLE SESSION %s] Long-polling for notifications (timeout: %.1fs)",
             session_id[:8],
             timeout,
-            session.is_connected,
         )
         get_task = asyncio.ensure_future(session.notification_buffer.get())
         disconnected_task = asyncio.ensure_future(session.disconnected_event.wait())
         try:
-            # Wake on a notification or a dropped link, whichever comes first
             await asyncio.wait(
                 (get_task, disconnected_task),
                 timeout=timeout,
                 return_when=asyncio.FIRST_COMPLETED,
             )
+        except asyncio.CancelledError:
+            # The client went away; keep a notification the wait already took
+            if get_task.done() and not get_task.cancelled():
+                session.undelivered.append(get_task.result())
+            raise
         finally:
             disconnected_task.cancel()
             if not get_task.done():
                 get_task.cancel()
 
-        try:
-            if not get_task.done() or get_task.cancelled():
-                if not session.is_connected:
-                    raise RuntimeError("BLE device is disconnected")
-                raise asyncio.TimeoutError
-            notif = get_task.result()
-            notifications.append(notif)
-
-            # Grab any additional notifications that arrived while waiting
-            while not session.notification_buffer.empty():
-                notifications.append(session.notification_buffer.get_nowait())
-
-            session.last_activity = datetime.now(UTC)
-
-            _LOGGER.debug(
-                "[BLE SESSION %s] Returning %d new notifications",
-                session_id[:8],
-                len(notifications),
-            )
-            return {
-                "notifications": [
-                    {
-                        "sequence": n.sequence,
-                        "timestamp": n.timestamp,
-                        "sender": n.sender,
-                        "data": n.data.hex().upper(),
-                    }
-                    for n in notifications
-                ],
-                "next_sequence": notifications[-1].sequence + 1,
-                "has_more": not session.notification_buffer.empty(),
-            }
-        except asyncio.TimeoutError:
-            # No notifications received during timeout
+        session.last_activity = datetime.now(UTC)
+        # A notification that arrived counts even if the link dropped too
+        if get_task.done() and not get_task.cancelled():
+            notifications = [get_task.result(), *self._drain(session)]
+        elif not session.is_connected:
+            raise RuntimeError("BLE device is disconnected")
+        else:
             _LOGGER.debug(
                 "[BLE SESSION %s] Long-poll timeout, no notifications",
                 session_id[:8],
             )
-            session.last_activity = datetime.now(UTC)
-            return {
-                "notifications": [],
-                "next_sequence": since,
-                "has_more": False,
-            }
+            return self._notifications_payload(session, [], since)
+        _LOGGER.debug(
+            "[BLE SESSION %s] Returning %d new notifications",
+            session_id[:8],
+            len(notifications),
+        )
+        return self._notifications_payload(session, notifications, since)
+
+    @staticmethod
+    def _drain(session: BLESession) -> list[RawNotification]:
+        """Take every notification buffered for the session, oldest first."""
+        notifications, session.undelivered = session.undelivered, []
+        while not session.notification_buffer.empty():
+            notifications.append(session.notification_buffer.get_nowait())
+        return notifications
+
+    @staticmethod
+    def _notifications_payload(
+        session: BLESession, notifications: list[RawNotification], since: int
+    ) -> dict:
+        """Build the /ble/notifications answer; `since` is echoed when empty."""
+        return {
+            "notifications": [
+                {
+                    "sequence": n.sequence,
+                    "timestamp": n.timestamp,
+                    "sender": n.sender,
+                    "data": n.data.hex().upper(),
+                }
+                for n in notifications
+            ],
+            "next_sequence": notifications[-1].sequence + 1 if notifications else since,
+            "has_more": not session.notification_buffer.empty(),
+        }
 
     async def disconnect_session(self, session_id: str, *, idle: bool = False) -> None:
         """Disconnect BLE session and cleanup.
