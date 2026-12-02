@@ -42,6 +42,8 @@ class FakeBackend:
 
 
 class FakeClient:
+    mtu_size = 517
+
     def __init__(self, device: BLEDevice | None = None, **kwargs) -> None:
         self.device = device
         self._backend = FakeBackend()
@@ -72,7 +74,7 @@ def add_session(manager: BLESessionManager, session_id: str) -> BLESession:
         ADDRESS, "Animated Skelly", {"path": "/org/bluez/hci0/dev"}
     )
     session.adapter = "hci0"
-    manager._sessions[session_id] = session
+    manager._store_session(session)
     return session
 
 
@@ -169,7 +171,7 @@ async def test_idle_cleanup_keeps_the_active_session(monkeypatch) -> None:
     async def fake_sleep(delay: float, *args) -> None:
         # This patches asyncio.sleep everywhere, Home Assistant's test
         # instance included, so only the cleanup loop's 1-minute wait is faked
-        if delay != 60:
+        if delay != ble_session_manager.IDLE_CHECK_INTERVAL:
             return await real_sleep(delay, *args)
         nonlocal sleeps
         sleeps += 1
@@ -177,7 +179,9 @@ async def test_idle_cleanup_keeps_the_active_session(monkeypatch) -> None:
             raise asyncio.CancelledError
 
     monkeypatch.setattr(ble_session_manager.asyncio, "sleep", fake_sleep)
-    await manager._cleanup_loop()
+    # Ends the way stop() ends it, with the cancellation passed on
+    with pytest.raises(asyncio.CancelledError):
+        await manager._cleanup_loop()
 
     assert "disconnect" not in old.client.calls
     assert new.client.calls == []

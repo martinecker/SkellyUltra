@@ -1401,8 +1401,8 @@ class SkellyUltraServer:
 
         Expected JSON body:
         {
-            "address": "AA:BB:CC:DD:EE:FF",  # optional
-            "name_filter": "Animated Skelly",  # optional, defaults to "Animated Skelly"
+            "address": "AA:BB:CC:DD:EE:FF",  # this or name_filter is required
+            "name_filter": "Ultra Skelly",  # name substring, used without address
             "timeout": 10.0,  # optional, defaults to 10.0
             "live_address": "AA:BB:CC:DD:EE:00"  # optional, the Skelly's live mode MAC
         }
@@ -1416,14 +1416,14 @@ class SkellyUltraServer:
             "session_id": "sess-abc123",
             "address": "AA:BB:CC:DD:EE:FF",
             "adapter": "hci0",  # adapter the link uses, if known
-            "mtu": 517,  # optional, BLE MTU size in bytes if available
+            "mtu": 517,  # BLE MTU size in bytes
             "error": "error message if failed"
         }
         """
         address = _mac_field("address", data.get("address"))
-        name_filter = (
-            _text_field("name_filter", data.get("name_filter")) or "Animated Skelly"
-        )
+        name_filter = _text_field("name_filter", data.get("name_filter"))
+        if not address and not name_filter:
+            raise RequestError("address or name_filter is required")
         timeout = _number_field(
             "timeout",
             data.get("timeout"),
@@ -1449,10 +1449,8 @@ class SkellyUltraServer:
             "session_id": session_id,
             "address": device_address,
             "adapter": session_info.get("adapter"),
+            "mtu": mtu,
         }
-        # Include MTU if available
-        if mtu is not None:
-            response_data["mtu"] = mtu
         return response_data
 
     @json_endpoint("ble/send_command")

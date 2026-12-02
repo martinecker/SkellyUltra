@@ -983,8 +983,8 @@ This endpoint discovers and connects to a Halloween prop BLE device, then create
 
 ```json
 {
-    "address": "AA:BB:CC:DD:EE:FF",  // Optional: specific MAC address
-    "name_filter": "Animated Skelly",  // Optional: device name filter (default: "Animated Skelly")
+    "address": "AA:BB:CC:DD:EE:FF",  // This or name_filter is required
+    "name_filter": "Ultra Skelly",  // Device name substring, used without address
     "timeout": 10.0,  // Optional: discovery timeout in seconds (default: 10.0)
     "live_address": "AA:BB:CC:DD:EE:00"  // Optional: the Skelly's live mode (classic) MAC
 }
@@ -992,8 +992,8 @@ This endpoint discovers and connects to a Halloween prop BLE device, then create
 
 **Parameters:**
 
-- `address` (optional): BLE device MAC address. If provided, connects directly to this address.
-- `name_filter` (optional): Device name substring for discovery. Default is "Animated Skelly".
+- `address`: BLE device MAC address. If provided, connects directly to this address.
+- `name_filter`: Device name substring (case-insensitive) for discovery, used when there's no `address`. One of the two is required.
 - `timeout` (optional): Maximum time to wait for device discovery. Default is 10 seconds.
 - `live_address` (optional): The Skelly's live mode MAC, so its BLE link can join its live link's adapter (see [Adapter selection](#adapter-selection)).
 
@@ -1004,7 +1004,8 @@ This endpoint discovers and connects to a Halloween prop BLE device, then create
     "success": true,
     "session_id": "sess-abc12345",
     "address": "AA:BB:CC:DD:EE:FF",
-    "adapter": "hci1"
+    "adapter": "hci1",
+    "mtu": 517
 }
 ```
 

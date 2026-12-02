@@ -396,12 +396,15 @@ async def test_health_and_status(client) -> None:
         ("post", "/classic/play_filename", {"file_path": "/a.wav", "mac": "x"}),
         ("post", "/classic/stop", {"mac": "x"}),
         ("post", "/classic/disconnect", {"mac": ["x"]}),
-        ("post", "/ble/connect", {"timeout": "soon"}),
-        ("post", "/ble/connect", {"timeout": -1}),
-        ("post", "/ble/connect", {"timeout": 1e9}),
-        ("post", "/ble/connect", {"timeout": True}),
+        ("post", "/ble/connect", {"address": MAC, "timeout": "soon"}),
+        ("post", "/ble/connect", {"address": MAC, "timeout": -1}),
+        ("post", "/ble/connect", {"address": MAC, "timeout": 1e9}),
+        ("post", "/ble/connect", {"address": MAC, "timeout": True}),
         ("post", "/ble/connect", {"address": "x"}),
         ("post", "/ble/connect", {"name_filter": 3}),
+        # Neither an address nor a name to look for
+        ("post", "/ble/connect", {}),
+        ("post", "/ble/connect", {"name_filter": ""}),
         ("post", "/ble/send_command", {"command": 170}),
         ("post", "/ble/send_command", {"command": "AA", "session_id": 1}),
         ("post", "/ble/disconnect", {"session_id": ["s1"]}),
@@ -475,7 +478,7 @@ async def test_macs_reach_the_managers_in_upper_case(client, srv) -> None:
 
     response = await client.post("/ble/connect", json={"address": ble, "timeout": "5"})
     assert response.status == 200
-    assert srv.ble_manager.calls == [("connect", ble.upper(), "Animated Skelly", 5.0)]
+    assert srv.ble_manager.calls == [("connect", ble.upper(), None, 5.0)]
 
     response = await client.get("/classic/name?mac=" + lower)
     assert (await response.json())["connected"] is True

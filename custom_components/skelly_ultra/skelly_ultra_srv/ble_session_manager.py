@@ -29,7 +29,7 @@ from .mtu import acquire_mtu
 
 _LOGGER = logging.getLogger(__name__)
 
-_session_serials = itertools.count()
+_session_serials = itertools.count(1)
 
 
 def _put_nowait_dropping_oldest(queue: asyncio.Queue, item) -> None:
@@ -57,7 +57,7 @@ async def _prime_bluez_version_check(timeout: float = 5.0) -> None:
 
     bleak runs `bluetoothctl --version` on the first connect after start and
     makes every other connect wait for it without a timeout. After a Pi
-    power-up that check cant hang and no connect ever finishes, so we run it here
+    power-up that check can't hang and no connect ever finishes, so we run it here
     at startup and mark it done whatever happens.
     """
     if BlueZFeatures.checked_bluez_version:
@@ -96,6 +96,10 @@ RSSI_AVERAGING = 0.3
 # How long a connect waits for every scanning adapter to report the device,
 # so the adapter is chosen from all of them
 ADAPTER_REPORT_GRACE = 2.0
+# How often the idle cleanup looks for sessions, and how long without client
+# activity (requests, polls) a session lasts
+IDLE_CHECK_INTERVAL = 60.0
+SESSION_IDLE_TIMEOUT = 120.0
 # How long a session whose BLE link dropped stays listed, so a request
 # already on its way gets "disconnected" rather than "Invalid session_id"
 # (clients treat both as the session being lost)
@@ -275,8 +279,9 @@ class BLESession:
         self.device: BLEDevice | None = None  # Its BlueZ object on that adapter
         # Set when the BLE link drops, to wake a pending notifications long-poll
         self.disconnected_event = asyncio.Event()
-        # Creation order; the newest connected session to a device owns its link
-        self.serial = next(_session_serials)
+        # Order in which sessions were stored (see store_session); the newest
+        # connected session to a device owns its link
+        self.serial = 0
 
     def mark_disconnected(self) -> None:
         """Record that the BLE link dropped and wake any pending long-poll."""
@@ -548,13 +553,33 @@ class BLESessionManager:
         """Public form of _adapter_rssi(), for the live mode side's planning."""
         return self._adapter_rssi(address)
 
+    def _store_session(self, session: BLESession) -> None:
+        """Add a connected session, numbering it in the order stored.
+
+        disconnect_session relies on that order (concurrent connects may
+        finish in either order).
+        """
+        session.serial = next(_session_serials)
+        self._sessions[session.session_id] = session
+
+    def _sessions_to(self, address: str, *, link_up: bool) -> list[BLESession]:
+        """Return the sessions to address that are connected.
+
+        link_up=False: by their own flag. link_up=True: whose link may still
+        be up (see _link_up), which a client that disconnects must spare.
+        """
+        address = address.upper()
+        return [
+            session
+            for session in self._sessions.values()
+            if session.address.upper() == address
+            and (self._link_up(session) if link_up else session.is_connected)
+        ]
+
     def _connected_session(self, address: str) -> BLESession | None:
         """Return a connected session to address, if any."""
-        address = address.upper()
-        for session in self._sessions.values():
-            if session.address.upper() == address and session.is_connected:
-                return session
-        return None
+        sessions = self._sessions_to(address, link_up=False)
+        return sessions[0] if sessions else None
 
     def connected_adapter(self, address: str) -> str | None:
         """Return the adapter of a connected session to address, if any."""
@@ -791,17 +816,17 @@ class BLESessionManager:
         populate a still-sparse device cache). Returns (final results,
         elapsed seconds).
         """
-        start_time = asyncio.get_event_loop().time()
+        start_time = asyncio.get_running_loop().time()
         poll_interval = 0.5  # Poll every 500ms
         results = initial_results
 
-        while asyncio.get_event_loop().time() - start_time < timeout:
+        while asyncio.get_running_loop().time() - start_time < timeout:
             await asyncio.sleep(poll_interval)
             results = get_matching_devices()
             if stop_when_found and results:
                 break
 
-        elapsed = asyncio.get_event_loop().time() - start_time
+        elapsed = asyncio.get_running_loop().time() - start_time
         return results, elapsed
 
     async def scan_devices(
@@ -896,16 +921,16 @@ class BLESessionManager:
     async def _cleanup_loop(self) -> None:
         """Background task to cleanup idle sessions."""
         while True:
+            # Cancelled by stop(): the CancelledError ends the loop
+            await asyncio.sleep(IDLE_CHECK_INTERVAL)
             try:
-                await asyncio.sleep(60)  # Check every minute
-
-                # Find and remove idle sessions (2 minute timeout)
                 now = datetime.now(UTC)
-                idle_sessions = []
-                for session_id, session in self._sessions.items():
-                    idle_time = (now - session.last_activity).total_seconds()
-                    if idle_time > 120:  # 2 minutes
-                        idle_sessions.append(session_id)
+                idle_sessions = [
+                    session_id
+                    for session_id, session in self._sessions.items()
+                    if (now - session.last_activity).total_seconds()
+                    > SESSION_IDLE_TIMEOUT
+                ]
 
                 for session_id in idle_sessions:
                     if session_id not in self._sessions:
@@ -915,9 +940,6 @@ class BLESessionManager:
                         await self.disconnect_session(session_id, idle=True)
                     except Exception:
                         _LOGGER.exception("Error cleaning up session %s", session_id)
-
-            except asyncio.CancelledError:
-                break
             except Exception:
                 _LOGGER.exception("Error in cleanup loop")
 
@@ -940,15 +962,15 @@ class BLESessionManager:
         put the device in the cache. Only scan here if it is not running.
         """
         if self._background_scanner_running():
-            start_time = asyncio.get_event_loop().time()
-            while asyncio.get_event_loop().time() - start_time < timeout:
+            start_time = asyncio.get_running_loop().time()
+            while asyncio.get_running_loop().time() - start_time < timeout:
                 await asyncio.sleep(0.5)
                 device = find_cached()
                 if device:
                     _LOGGER.info(
                         "Background scanner found %s after %.1fs",
                         device.address,
-                        asyncio.get_event_loop().time() - start_time,
+                        asyncio.get_running_loop().time() - start_time,
                     )
                     return device
             return None
@@ -1110,11 +1132,7 @@ class BLESessionManager:
 
     def _live_session_ids(self, address: str) -> list[str]:
         """Return ids of this server's sessions still connected to address."""
-        return [
-            sid
-            for sid, session in self._sessions.items()
-            if session.address.upper() == address and session.is_connected
-        ]
+        return [s.session_id for s in self._sessions_to(address, link_up=False)]
 
     def _link_owned(self, address: str) -> bool:
         """Return True if a session or a connect in progress uses address's link.
@@ -1289,18 +1307,19 @@ class BLESessionManager:
         return sighting.device
 
     async def create_session(
-        self, address: str | None, name_filter: str, timeout: float = 10.0
-    ) -> tuple[str, str]:
+        self, address: str | None, name_filter: str | None, timeout: float = 10.0
+    ) -> tuple[str, str, int]:
         """Create new BLE session and connect to device.
 
         Args:
-            address: BLE device address (optional)
-            name_filter: Device name filter for discovery
+            address: BLE device address; without one, name_filter is required
+            name_filter: Device name filter for discovery (case-insensitive
+                substring), used without an address
             timeout: Discovery timeout in seconds
 
         Returns:
-            Tuple of (session_id, device_address, mtu)
-            where mtu is the BLE MTU size in bytes (or None if unavailable)
+            Tuple of (session_id, device_address, mtu), mtu being the BLE MTU
+            in bytes as BlueZ negotiated it (bleak's 23 if it couldn't be read)
 
         Raises:
             RuntimeError: If device not found or connection fails
@@ -1370,6 +1389,8 @@ class BLESessionManager:
                 address, device, find_deadline, known_objects
             )
         else:
+            if not name_filter:
+                raise ValueError("address or name_filter is required")
             # Discover device by name (fallback - shouldn't normally be used)
             _LOGGER.warning(
                 "Discovering BLE devices by name (this is a fallback path): %s",
@@ -1406,7 +1427,7 @@ class BLESessionManager:
             """Handle device disconnection."""
             _LOGGER.warning(
                 "[BLE SESSION %s] Device disconnected: %s",
-                session_id[:8],
+                session_id,
                 discovered_address,
             )
             session = session_ref[0]
@@ -1471,7 +1492,7 @@ class BLESessionManager:
                     raw_hex = " ".join(f"{b:02X}" for b in data)
                     _LOGGER.debug(
                         "[BLE SESSION %s] Received notification (%d bytes): %s",
-                        session_id[:8],
+                        session_id,
                         len(data),
                         raw_hex,
                     )
@@ -1500,9 +1521,7 @@ class BLESessionManager:
             if client is not None:
                 sharing = [
                     o.session_id
-                    for o in self._sessions.values()
-                    if o.address.upper() == discovered_address.upper()
-                    and self._link_up(o)
+                    for o in self._sessions_to(discovered_address, link_up=True)
                 ]
                 if self._connecting.get(discovered_address.upper(), 0) > 1:
                     # Not counting this one (its count drops in the finally)
@@ -1539,35 +1558,18 @@ class BLESessionManager:
             except Exception:
                 _LOGGER.warning("Could not resume BLE scanner", exc_info=True)
 
-        # Ordered by when sessions are stored, which is what disconnect_session
-        # relies on (concurrent connects may finish in either order)
-        session.serial = next(_session_serials)
-        self._sessions[session_id] = session
+        self._store_session(session)
         if session.adapter:
             self._last_adapter[discovered_address.upper()] = session.adapter
 
-        # Get MTU size if available (read from BlueZ right after connecting)
-        mtu = None
-        try:
-            if hasattr(client, "mtu_size"):
-                mtu = client.mtu_size
-                _LOGGER.info(
-                    "Created BLE session %s for device %s (MTU: %d)",
-                    session_id,
-                    discovered_address,
-                    mtu,
-                )
-            else:
-                _LOGGER.info(
-                    "Created BLE session %s for device %s",
-                    session_id,
-                    discovered_address,
-                )
-        except Exception:
-            _LOGGER.info(
-                "Created BLE session %s for device %s", session_id, discovered_address
-            )
-
+        # Read from BlueZ right after connecting (acquire_mtu)
+        mtu = client.mtu_size
+        _LOGGER.info(
+            "Created BLE session %s for device %s (MTU: %d)",
+            session_id,
+            discovered_address,
+            mtu,
+        )
         return session_id, discovered_address, mtu
 
     @staticmethod
@@ -1598,7 +1600,7 @@ class BLESessionManager:
         if not session.is_connected:
             _LOGGER.error(
                 "[BLE SESSION %s] Cannot send command: device disconnected",
-                session_id[:8],
+                session_id,
             )
             raise RuntimeError("BLE device is disconnected")
 
@@ -1606,7 +1608,7 @@ class BLESessionManager:
         raw_hex = " ".join(f"{b:02X}" for b in cmd_bytes)
         _LOGGER.debug(
             "[BLE SESSION %s] Sending command (%d bytes): %s",
-            session_id[:8],
+            session_id,
             len(cmd_bytes),
             raw_hex,
         )
@@ -1663,7 +1665,7 @@ class BLESessionManager:
         if notifications:
             _LOGGER.info(
                 "[BLE SESSION %s] Returning %d buffered notifications (since=%d, sequences=%s)",
-                session_id[:8],
+                session_id,
                 len(notifications),
                 since,
                 [n.sequence for n in notifications],
@@ -1673,7 +1675,7 @@ class BLESessionManager:
         # Nothing buffered: wait for a notification or a dropped link
         _LOGGER.debug(
             "[BLE SESSION %s] Long-polling for notifications (timeout: %.1fs)",
-            session_id[:8],
+            session_id,
             timeout,
         )
         get_task = asyncio.ensure_future(session.notification_buffer.get())
@@ -1703,12 +1705,12 @@ class BLESessionManager:
         else:
             _LOGGER.debug(
                 "[BLE SESSION %s] Long-poll timeout, no notifications",
-                session_id[:8],
+                session_id,
             )
             return self._notifications_payload(session, [], since)
         _LOGGER.debug(
             "[BLE SESSION %s] Returning %d new notifications",
-            session_id[:8],
+            session_id,
             len(notifications),
         )
         return self._notifications_payload(session, notifications, since)
@@ -1765,10 +1767,8 @@ class BLESessionManager:
         address = session.address.upper()
         same_device = [
             other
-            for other in self._sessions.values()
+            for other in self._sessions_to(address, link_up=True)
             if other is not session
-            and other.address.upper() == address
-            and self._link_up(other)
         ]
         newer = [o for o in same_device if o.serial > session.serial]
         older = [o for o in same_device if o.serial < session.serial]
