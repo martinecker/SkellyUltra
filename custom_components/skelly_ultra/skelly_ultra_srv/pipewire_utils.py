@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
 import json
 import logging
 import re
 import tempfile
+from bisect import bisect_right
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -15,35 +15,17 @@ _LOGGER = logging.getLogger(__name__)
 WPCTL_TIMEOUT = 5.0
 
 
-def _normalize_hex_like(value: str) -> str:
-    """Return a compact uppercase hex string from a MAC-like identifier."""
+def _mac_key(identifier: str) -> str:
+    """Return the identifier's MAC as upper-case hex digits without separators.
 
-    filtered = "".join(ch for ch in value if ch.isalnum())
-    return filtered.upper()
+    Takes a MAC in any spelling or a bluez_output node name, whose MAC is the
+    part after "bluez_output.".
+    """
 
-
-def _fragments_from_identifier(identifier: str) -> tuple[str, ...]:
-    """Build fragment variations for PipeWire node matching."""
-
-    if not identifier:
-        return ()
-
-    # If identifier already looks like a bluez_output node, extract the MAC-like component
     remainder = identifier
-    lowered = identifier.lower()
-    if lowered.startswith("bluez_output."):
-        parts = identifier.split(".", 1)
-        remainder = parts[1] if len(parts) > 1 else identifier
-        remainder = remainder.split(".", 1)[0]
-
-    compact = _normalize_hex_like(remainder)
-    if not compact:
-        return ()
-
-    # Insert separators every two characters if possible
-    colon = ":".join(compact[i : i + 2] for i in range(0, len(compact), 2))
-    underscore = colon.replace(":", "_")
-    return tuple(dict.fromkeys((colon, underscore, compact)))
+    if identifier.lower().startswith("bluez_output."):
+        remainder = identifier.split(".", 2)[1]
+    return "".join(ch for ch in remainder if ch.isalnum()).upper()
 
 
 def _node_candidates(identifier: str) -> tuple[str, ...]:
@@ -59,18 +41,6 @@ def _node_candidates(identifier: str) -> tuple[str, ...]:
     # Preserve original casing plus normalized variants for robustness
     candidates = {trimmed, trimmed.lower(), trimmed.upper()}
     return tuple(candidates)
-
-
-def _compact_forms(fragments: Iterable[str]) -> tuple[str, ...]:
-    """Return fragments with punctuation removed for lax comparisons."""
-
-    compacted: list[str] = []
-    for fragment in fragments:
-        cleaned = fragment.replace(":", "").replace("_", "").replace("-", "")
-        if cleaned:
-            if cleaned not in compacted:
-                compacted.append(cleaned)
-    return tuple(compacted)
 
 
 async def resolve_bluez_output_node(
@@ -96,14 +66,11 @@ async def resolve_bluez_output_node(
     if not identifier:
         return None
 
-    fragments = _fragments_from_identifier(identifier)
-    compact_fragments = _compact_forms(fragments)
+    mac_key = _mac_key(identifier)
     node_candidates = _node_candidates(identifier)
 
     for attempt in range(1, attempts + 1):
-        node = await _query_pipewire_for_node(
-            node_candidates, fragments, compact_fragments, attempt
-        )
+        node = await _query_pipewire_for_node(node_candidates, mac_key, attempt)
         if node:
             return node
         if attempt < attempts:
@@ -113,8 +80,7 @@ async def resolve_bluez_output_node(
 
 async def _query_pipewire_for_node(
     node_candidates: tuple[str, ...],
-    fragments: tuple[str, ...],
-    compact_fragments: tuple[str, ...],
+    mac_key: str,
     attempt: int,
 ) -> str | None:
     """Run pw-dump and search for a matching bluez_output node."""
@@ -124,16 +90,8 @@ async def _query_pipewire_for_node(
         return None
 
     for entry in dump:
-        if not isinstance(entry, dict):
-            continue
-        entry_type = entry.get("type")
-        if not isinstance(entry_type, str) or "Node" not in entry_type:
-            continue
-        info = entry.get("info")
-        if not isinstance(info, dict):
-            continue
-        props = info.get("props") or info.get("properties")
-        if not isinstance(props, dict):
+        props = _props(entry, "Node")
+        if props is None:
             continue
         node_name = props.get("node.name")
         if not isinstance(node_name, str):
@@ -152,19 +110,17 @@ async def _query_pipewire_for_node(
         if not node_name.startswith("bluez_output"):
             continue
 
-        if _matches(node_name, fragments, compact_fragments):
+        if _matches(node_name, mac_key):
             if _has_playback_port(dump, node_name, payload) or _is_playback_sink(props):
                 return node_name
             _LOGGER.debug(
-                "pw resolve: matched fragments for %s but no playback ports (attempt %s)",
+                "pw resolve: matched MAC for %s but no playback ports (attempt %s)",
                 node_name,
                 attempt,
             )
 
         description = props.get("device.description")
-        if isinstance(description, str) and _matches(
-            description, (), compact_fragments
-        ):
+        if isinstance(description, str) and _matches(description, mac_key):
             if _has_playback_port(dump, node_name, payload) or _is_playback_sink(props):
                 return node_name
             _LOGGER.debug(
@@ -184,16 +140,8 @@ def _has_playback_port(
     seen_ports: list[str] = []
 
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        entry_type = entry.get("type")
-        if not isinstance(entry_type, str) or "Port" not in entry_type:
-            continue
-        info = entry.get("info")
-        if not isinstance(info, dict):
-            continue
-        props = info.get("props") or info.get("properties")
-        if not isinstance(props, dict):
+        props = _props(entry, "Port")
+        if props is None:
             continue
         port_node = props.get("node.name")
         object_path = props.get("object.path")
@@ -267,24 +215,28 @@ def _is_playback_sink(props: dict[str, object]) -> bool:
     return False
 
 
-def _matches(
-    source: str,
-    fragments: tuple[str, ...],
-    compact_fragments: tuple[str, ...],
-) -> bool:
-    """Return True if any fragment matches the provided string."""
+def _matches(source: str, mac_key: str) -> bool:
+    """Return True if source contains the MAC, ignoring case and separators."""
 
-    upper = source.upper()
-    compact_upper = (
-        upper.replace(":", "").replace("_", "").replace("-", "").replace(" ", "")
-    )
-    if fragments and any(fragment in upper for fragment in fragments):
-        return True
-    if compact_fragments and any(
-        compact in compact_upper for compact in compact_fragments
-    ):
-        return True
-    return False
+    if not mac_key:
+        return False
+    compact = source.upper()
+    for separator in (":", "_", "-", " "):
+        compact = compact.replace(separator, "")
+    return mac_key in compact
+
+
+def _props(entry: dict[str, object], kind: str) -> dict[str, object] | None:
+    """Return the props of a pw-dump entry whose type names kind, else None."""
+
+    entry_type = entry.get("type")
+    if not isinstance(entry_type, str) or kind not in entry_type:
+        return None
+    info = entry.get("info")
+    if not isinstance(info, dict):
+        return None
+    props = info.get("props") or info.get("properties")
+    return props if isinstance(props, dict) else None
 
 
 async def _run_pw_dump() -> tuple[list[dict[str, object]], str]:
@@ -401,43 +353,75 @@ def _remove_lonely_bracket_lines(payload: str) -> str:
     return "\n".join(cleaned_lines)
 
 
+# The start of a pw-dump object: its id, then its type
+_OBJECT_HEADER = re.compile(r'"id"\s*:\s*(\d+)\s*,\s*"type"\s*:\s*"([^"]*)"')
+_NODE_NAME = re.compile(r'"node\.name"\s*:\s*"([^"]+)"')
+_OBJECT_ID = re.compile(r'"object\.id"\s*:\s*(\d+)')
+
+
 def _extend_with_text_nodes(
     entries: list[dict[str, object]], payload: str
 ) -> list[dict[str, object]]:
-    """Ensure bluez_output nodes present by scraping raw payload text."""
+    """Add the bluez_output nodes that parsing missed, scraped from the text.
+
+    Each one gets the id of the object it's in, so its volume can be set.
+    """
 
     existing_names: set[str] = set()
     for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        info = entry.get("info")
-        if not isinstance(info, dict):
-            continue
-        props = info.get("props") or info.get("properties")
-        if not isinstance(props, dict):
-            continue
-        node_name = props.get("node.name")
-        if isinstance(node_name, str):
-            existing_names.add(node_name)
+        props = _props(entry, "Node")
+        if props is not None and isinstance(props.get("node.name"), str):
+            existing_names.add(props["node.name"])
 
-    for match in re.finditer(r'"node\.name"\s*:\s*"([^"]+)"', payload):
+    headers = list(_OBJECT_HEADER.finditer(payload))
+    header_starts = [header.start() for header in headers]
+    for match in _NODE_NAME.finditer(payload):
         node_name = match.group(1)
-        if not node_name.startswith("bluez_output"):
+        if not node_name.startswith("bluez_output") or node_name in existing_names:
             continue
-        if node_name in existing_names:
-            continue
-        stub_entry = {
+        stub_entry: dict[str, object] = {
             "type": "PipeWire:Interface:Node",
-            "info": {
-                "props": {
-                    "node.name": node_name,
-                }
-            },
+            "info": {"props": {"node.name": node_name}},
         }
+        node_id = _scraped_node_id(payload, headers, header_starts, match)
+        if node_id is not None:
+            stub_entry["id"] = node_id
         entries.append(stub_entry)
         existing_names.add(node_name)
 
     return entries
+
+
+def _scraped_node_id(
+    payload: str,
+    headers: list[re.Match[str]],
+    header_starts: list[int],
+    name_match: re.Match[str],
+) -> int | None:
+    """Return the id of the Node object that holds name_match, if it's clear.
+
+    That's the object header just before the name. No id if that header is
+    not a Node's, if another node.name comes between them (the name's own
+    header is missing), or if the object's object.id says otherwise.
+    """
+
+    index = bisect_right(header_starts, name_match.start()) - 1
+    if index < 0:
+        return None
+    header = headers[index]
+    if "Node" not in header.group(2):
+        return None
+    node_id = int(header.group(1))
+    end = header_starts[index + 1] if index + 1 < len(headers) else len(payload)
+    names = _NODE_NAME.findall(payload, header.end(), end)
+    if names != [name_match.group(1)]:
+        return None
+    object_ids = {
+        int(found) for found in _OBJECT_ID.findall(payload, header.end(), end)
+    }
+    if object_ids - {node_id}:
+        return None
+    return node_id
 
 
 def _parse_streamed_json(payload: str) -> list[dict[str, object]] | None:
@@ -561,24 +545,22 @@ def _log_parse_failure(payload: str) -> None:
     raise RuntimeError("Failed to parse pw-dump output")
 
 
-async def _find_node_id(node_name: str) -> int | None:
-    """Return the PipeWire object id of the node named node_name."""
+async def _find_node(node_name: str) -> dict[str, object] | None:
+    """Return the pw-dump entry of the node named node_name.
+
+    One with an id if there's such an entry, as only that can be used.
+    """
 
     dump, _ = await _run_pw_dump()
+    found = None
     for entry in dump:
-        entry_type = entry.get("type")
-        if not isinstance(entry_type, str) or "Node" not in entry_type:
+        props = _props(entry, "Node")
+        if props is None or props.get("node.name") != node_name:
             continue
-        info = entry.get("info")
-        if not isinstance(info, dict):
-            continue
-        props = info.get("props") or info.get("properties")
-        if not isinstance(props, dict) or props.get("node.name") != node_name:
-            continue
-        node_id = entry.get("id")
-        if isinstance(node_id, int):
-            return node_id
-    return None
+        if isinstance(entry.get("id"), int):
+            return entry
+        found = found or entry
+    return found
 
 
 async def set_node_volume(node_name: str, volume: float = 1.0) -> bool:
@@ -595,12 +577,18 @@ async def set_node_volume(node_name: str, volume: float = 1.0) -> bool:
         True if wpctl accepted the change.
     """
     try:
-        node_id = await _find_node_id(node_name)
+        node = await _find_node(node_name)
     except RuntimeError as exc:
         _LOGGER.warning("Could not look up PipeWire id of %s: %s", node_name, exc)
         return False
-    if node_id is None:
+    if node is None:
         _LOGGER.warning("Could not set volume: no PipeWire node named %s", node_name)
+        return False
+    node_id = node.get("id")
+    if not isinstance(node_id, int):
+        _LOGGER.warning(
+            "Could not set volume: %s has no id in pw-dump output", node_name
+        )
         return False
 
     level = f"{volume:.2f}"

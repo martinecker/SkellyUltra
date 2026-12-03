@@ -88,15 +88,15 @@ async def test_wpctl_timeout_kills_it(monkeypatch) -> None:
     started: list[asyncio.subprocess.Process] = []
     real_exec = asyncio.create_subprocess_exec
 
-    async def find_node_id(node_name: str) -> int:
-        return 42
+    async def find_node(node_name: str) -> dict[str, object]:
+        return {"id": 42}
 
     async def hanging_wpctl(*args, **kwargs):
         process = await real_exec("sleep", "60", **kwargs)
         started.append(process)
         return process
 
-    monkeypatch.setattr(pipewire_utils, "_find_node_id", find_node_id)
+    monkeypatch.setattr(pipewire_utils, "_find_node", find_node)
     monkeypatch.setattr(pipewire_utils, "WPCTL_TIMEOUT", 0.1)
     monkeypatch.setattr(pipewire_utils.asyncio, "create_subprocess_exec", hanging_wpctl)
 
@@ -140,13 +140,13 @@ async def test_a_failing_stderr_read_still_waits_for_the_process() -> None:
 
 
 async def test_missing_wpctl_is_reported(monkeypatch) -> None:
-    async def find_node_id(node_name: str) -> int:
-        return 42
+    async def find_node(node_name: str) -> dict[str, object]:
+        return {"id": 42}
 
     async def no_wpctl(*args, **kwargs):
         raise FileNotFoundError("wpctl")
 
-    monkeypatch.setattr(pipewire_utils, "_find_node_id", find_node_id)
+    monkeypatch.setattr(pipewire_utils, "_find_node", find_node)
     monkeypatch.setattr(pipewire_utils.asyncio, "create_subprocess_exec", no_wpctl)
 
     assert await pipewire_utils.set_node_volume(NODE, 1.0) is False
