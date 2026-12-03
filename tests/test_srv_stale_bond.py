@@ -7,7 +7,7 @@ since BlueZ still lists it as paired, pairing never ran again.
 
 from typing import Any
 
-from dbus_next.errors import DBusError
+from dbus_fast.errors import DBusError
 import pytest
 
 from custom_components.skelly_ultra.skelly_ultra_srv import server as server_module

@@ -18,10 +18,9 @@ from bleak.backends.bluezdbus.version import BlueZFeatures
 from bleak.backends.device import BLEDevice
 from bleak.backends.scanner import AdvertisementData
 from bleak.exc import BleakDBusError
-from dbus_fast import Message as FastMessage, MessageType as FastMessageType
-from dbus_next import BusType, Message, MessageType
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError
+from dbus_fast import BusType, Message, MessageType
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError
 
 from . import bluez
 from .adapter_selection import AdapterChoice, LiveConstraints, choose_adapter
@@ -169,7 +168,7 @@ async def _stop_bleak_discovery(
     try:
         async with asyncio.timeout(timeout):
             while True:
-                message = FastMessage(
+                message = Message(
                     destination="org.bluez",
                     path=(
                         bluez.adapter_path(adapter)
@@ -184,7 +183,7 @@ async def _stop_bleak_discovery(
                 )
                 if (
                     reply is None
-                    or reply.message_type != FastMessageType.ERROR
+                    or reply.message_type != MessageType.ERROR
                     or reply.error_name != "org.bluez.Error.InProgress"
                 ):
                     return

@@ -6,7 +6,7 @@ which must not make the server look for the device on that adapter.
 """
 
 import pytest
-from dbus_next import Variant
+from dbus_fast import Variant
 
 from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
     BluetoothManager,

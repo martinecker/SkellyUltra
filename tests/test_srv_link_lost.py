@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from dbus_next import Message, MessageType, Variant
+from dbus_fast import Message, MessageType, Variant
 
 from custom_components.skelly_ultra.skelly_ultra_srv import (
     bluetooth_manager as bt_module,

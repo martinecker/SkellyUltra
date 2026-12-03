@@ -26,6 +26,3 @@ pycares<5
 PyTurboJPEG==1.8.0
 hassil==2.2.3
 home-assistant-intents==2025.7.30
-
-# The REST server (skelly_ultra_srv), which tests/test_srv_*.py import
-dbus-next==0.2.3

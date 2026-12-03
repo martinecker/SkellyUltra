@@ -1,4 +1,4 @@
-"""Bluetooth classic device manager backed by dbus_next/BlueZ."""
+"""Bluetooth classic device manager backed by dbus_fast/BlueZ."""
 
 from __future__ import annotations
 
@@ -12,10 +12,10 @@ from collections.abc import Awaitable, Callable, Coroutine
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
-from dbus_next import BusType, Message, MessageType, Variant
-from dbus_next.aio import MessageBus
-from dbus_next.errors import DBusError, InterfaceNotFoundError
-from dbus_next.service import ServiceInterface, method, signal
+from dbus_fast import BusType, Message, MessageType, Variant
+from dbus_fast.aio import MessageBus
+from dbus_fast.errors import DBusError, InterfaceNotFoundError
+from dbus_fast.service import ServiceInterface, method
 
 from . import bluez, pair_cli
 from .bluez_discovery import DiscoveryTimeoutError, run_discovery_call
@@ -203,7 +203,7 @@ class PairingAgent(ServiceInterface):
 
 
 class BluetoothManager:
-    """Manager for Bluetooth classic device connections via dbus_next."""
+    """Manager for Bluetooth classic device connections via dbus_fast."""
 
     def __init__(self, allow_scanner: bool = True) -> None:
         """Initialize the Bluetooth manager.
@@ -948,7 +948,7 @@ class BluetoothManager:
 
     @staticmethod
     def _proxy_interface(proxy_obj: Any, interface: str) -> Any:
-        """Return a proxy interface with loose typing for dbus_next.
+        """Return a proxy interface with loose typing for dbus_fast.
 
         Raises RuntimeError if the object doesn't have the interface (any
         more), e.g. an adapter that was unplugged.

@@ -4,8 +4,8 @@ import asyncio
 from types import SimpleNamespace
 
 import pytest
-from dbus_next import MessageType, Variant
-from dbus_next.errors import DBusError
+from dbus_fast import MessageType, Variant
+from dbus_fast.errors import DBusError
 
 from custom_components.skelly_ultra.skelly_ultra_srv import bluez
 

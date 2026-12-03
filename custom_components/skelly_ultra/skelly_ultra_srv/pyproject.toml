@@ -10,8 +10,9 @@ readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.9.0",
-    "dbus-next>=0.2.0",
-    "bleak>=0.21.0",
+    "dbus-fast>=2.0",
+    # The BLE proxy relies on bleak 3.x internals
+    "bleak>=3,<4",
 ]
 
 # This folder is the skelly_ultra_srv package itself, run from its parent

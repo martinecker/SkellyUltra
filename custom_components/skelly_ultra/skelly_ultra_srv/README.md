@@ -66,7 +66,7 @@ python3 -m venv ~/skelly-venv
 
 This only installs the dependencies; the server itself runs from its folder (see [Running the Server](#-running-the-server)). Run the commands there with the virtual environment's Python, or activate it first with `source ~/skelly-venv/bin/activate`.
 
-If you'd rather use the system Python, install the dependencies from your distribution's packages instead. These usually have a `python3-` prefix, for example `sudo apt install python3-aiohttp python3-dbus-next`. Check that the packaged versions are new enough (`pyproject.toml`); Debian bookworm's `python3-bleak`, for example, is too old, so a virtual environment is the safer choice.
+If you'd rather use the system Python, install the dependencies from your distribution's packages instead. These usually have a `python3-` prefix, for example `sudo apt install python3-aiohttp python3-dbus-fast`. Check that the packaged versions are new enough (`pyproject.toml`); Debian bookworm's `python3-bleak`, for example, is too old, so a virtual environment is the safer choice.
 
 ### 🍓 Headless Raspberry Pi OS Lite
 
@@ -340,7 +340,7 @@ curl -X POST http://localhost:8765/classic/pair_and_trust_by_mac \
 
 #### Requirements
 
-- Python package: `dbus-next` (included in `pyproject.toml`)
+- Python package: `dbus-fast` (included in `pyproject.toml`)
 - Sudo access for pairing (configured above)
 - Device must be in pairing mode and within range. Pairing mode is automatically enabled by the HA integration if called from it. See the HA integration service `skelly_ultra.enable_classic_bt`.
 
