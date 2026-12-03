@@ -11,6 +11,9 @@ import tempfile
 
 _LOGGER = logging.getLogger(__name__)
 
+# Longest a wpctl call may take before it is killed
+WPCTL_TIMEOUT = 5.0
+
 
 def _normalize_hex_like(value: str) -> str:
     """Return a compact uppercase hex string from a MAC-like identifier."""
@@ -610,9 +613,15 @@ async def set_node_volume(node_name: str, volume: float = 1.0) -> bool:
             stdout=asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=5.0)
-    except (FileNotFoundError, OSError, TimeoutError) as exc:
+    except (FileNotFoundError, OSError) as exc:
         _LOGGER.warning("wpctl set-volume failed for %s: %s", node_name, exc)
+        return False
+    try:
+        _, stderr = await asyncio.wait_for(proc.communicate(), timeout=WPCTL_TIMEOUT)
+    except TimeoutError:
+        proc.kill()
+        await proc.wait()
+        _LOGGER.warning("wpctl set-volume timed out for %s", node_name)
         return False
 
     if proc.returncode != 0:

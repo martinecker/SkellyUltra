@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from collections import deque
 from collections.abc import Awaitable, Callable
 from enum import Enum
 import logging
 from pathlib import Path
+import signal
 from typing import NamedTuple
 
 from .pipewire_utils import resolve_bluez_output_node, set_node_volume
@@ -38,6 +40,40 @@ _KEEPALIVE_ARGS = [
 _KEEPALIVE_MAX_RETRIES = 5
 _KEEPALIVE_RETRY_DELAY = 2.0
 _KEEPALIVE_STABLE_SECS = 30.0
+
+# pw-play's and pw-cat's stderr is read while they run, so a full pipe can't
+# stall them. Up to this many lines per process are logged at debug level,
+# and the last few are kept for the message when the process exits.
+_STDERR_LOG_LINES = 50
+_STDERR_TAIL_LINES = 5
+
+
+async def _read_stderr(stream: asyncio.StreamReader | None, label: str) -> str:
+    """Read a process's stderr until it closes; return its last lines."""
+    if stream is None:
+        return ""
+    tail: deque[str] = deque(maxlen=_STDERR_TAIL_LINES)
+    lines = 0
+    while True:
+        try:
+            line = await stream.readline()
+        except ValueError:
+            # A line over the stream's limit; the reader dropped it
+            line = b"(line too long)\n"
+        except Exception:
+            # Stop reading rather than fail the monitor, which must still
+            # wait for the process
+            _LOGGER.debug("%s: could not read stderr", label, exc_info=True)
+            return "\n".join(tail)
+        if not line:
+            return "\n".join(tail)
+        text = line.decode("utf-8", errors="replace").rstrip()
+        tail.append(text)
+        lines += 1
+        if lines <= _STDERR_LOG_LINES:
+            _LOGGER.debug("%s: %s", label, text)
+        elif lines == _STDERR_LOG_LINES + 1:
+            _LOGGER.debug("%s: further output not logged", label)
 
 
 class PlaybackSession(NamedTuple):
@@ -199,11 +235,9 @@ class AudioPlayer:
         """Restart a keep-alive that exits on its own, or forget it."""
         started = asyncio.get_running_loop().time()
         try:
-            await process.wait()
-            error_msg = ""
-            if process.stderr:
-                stderr = await process.stderr.read()
-                error_msg = stderr.decode("utf-8", errors="replace").strip()
+            error_msg, _ = await asyncio.gather(
+                _read_stderr(process.stderr, f"keep-alive {key}"), process.wait()
+            )
             _LOGGER.info(
                 "Silence keep-alive on %s exited with code %s%s",
                 key,
@@ -409,7 +443,7 @@ class AudioPlayer:
 
             process = await asyncio.create_subprocess_exec(
                 *cmd,
-                stdout=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,
             )
 
@@ -521,21 +555,24 @@ class AudioPlayer:
     ) -> None:
         """Monitor one playback process and clean up when it finishes."""
         try:
-            await session.process.wait()
-            returncode = session.process.returncode
+            error_msg, returncode = await asyncio.gather(
+                _read_stderr(session.process.stderr, f"pw-play {target_key}"),
+                session.process.wait(),
+            )
 
             if returncode == 0:
                 _LOGGER.info(
                     "Playback completed: %s on %s", session.file_path, target_key
                 )
-            elif session.process.stderr:
-                stderr = await session.process.stderr.read()
-                error_msg = stderr.decode("utf-8", errors="replace")
+            elif returncode in (-signal.SIGTERM, -signal.SIGKILL):
+                # Stopped (stop, a newer play, shutdown)
+                _LOGGER.info("Playback ended: %s on %s", session.file_path, target_key)
+            else:
                 _LOGGER.warning(
-                    "Playback process exited with code %d on %s: %s",
+                    "Playback process exited with code %d on %s%s",
                     returncode,
                     target_key,
-                    error_msg,
+                    f": {error_msg}" if error_msg else "",
                 )
 
         except Exception:
