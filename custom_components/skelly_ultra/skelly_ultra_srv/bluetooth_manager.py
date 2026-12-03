@@ -17,7 +17,7 @@ from dbus_next.aio import MessageBus
 from dbus_next.errors import DBusError, InterfaceNotFoundError
 from dbus_next.service import ServiceInterface, method, signal
 
-from . import pair_cli
+from . import bluez, pair_cli
 from .bluez_discovery import DiscoveryTimeoutError, run_discovery_call
 from .pipewire_utils import resolve_bluez_output_node
 
@@ -220,7 +220,6 @@ class BluetoothManager:
         self._scanner_holds = 0  # Pending pauses (playback, BLE connects)
         self._allow_scanner = allow_scanner
         self._bus: MessageBus | None = None
-        self._object_manager = None
         self._adapter_paths: list[str] = []
         self._unpowered_adapters: set[str] = set()
         # Adapter path -> event loop time of the last attempt to power it on
@@ -258,12 +257,6 @@ class BluetoothManager:
         """Return MAC address in upper-case format."""
 
         return mac.upper()
-
-    @staticmethod
-    def _adapter_label(adapter_path: str) -> str:
-        """Human friendly adapter name for logs."""
-
-        return adapter_path.rsplit("/", maxsplit=1)[-1]
 
     def _remember_device_adapter(
         self, normalized_mac: str, adapter_path: str | None
@@ -359,24 +352,19 @@ class BluetoothManager:
 
         if not adapter_path:
             return "unknown adapter"
-        return f"{self._adapter_label(adapter_path)} ({adapter_path})"
+        return f"{bluez.adapter_name(adapter_path)} ({adapter_path})"
 
     async def _async_refresh_adapters(self) -> list[str]:
         """Discover available Bluetooth adapters."""
 
-        obj_manager = await self._async_get_object_manager()
-        objects = await obj_manager.call_get_managed_objects()
+        objects = await self._async_bluez_objects()
         adapter_paths = []
         unpowered = set()
         to_power: list[str] = []
-        for path, interfaces in objects.items():
-            props = interfaces.get("org.bluez.Adapter1")
-            if props is None:
-                continue
-            powered = props.get("Powered")
+        for path, powered in bluez.adapters(objects).items():
             # An adapter that won't power on (e.g. a dongle whose firmware
             # fails to load) can't connect, so leave it out
-            if powered is not None and self._variant_value(powered):
+            if powered:
                 adapter_paths.append(path)
                 self._power_on_failed.discard(path)
             elif path in self._power_on_failed:
@@ -439,31 +427,9 @@ class BluetoothManager:
             self._power_on(adapter_path)
 
     async def _async_try_power_on(self, adapter_path: str) -> bool:
-        """Set an adapter's Powered property; return whether it is on.
-
-        BlueZ answers once the adapter is on or failed to turn on.
-        """
+        """Power on an adapter; return whether it is on."""
         try:
-            bus = await self._async_get_bus()
-            introspection = await bus.introspect("org.bluez", adapter_path)
-            proxy = bus.get_proxy_object("org.bluez", adapter_path, introspection)
-            props = self._proxy_interface(proxy, "org.freedesktop.DBus.Properties")
-            try:
-                await asyncio.wait_for(
-                    props.call_set(
-                        "org.bluez.Adapter1", "Powered", Variant("b", True)
-                    ),
-                    3.0,
-                )
-            except DBusError as exc:
-                if exc.type != "org.bluez.Error.Busy":
-                    raise
-                # Someone else (e.g. bluetoothd at startup) is powering it on
-                async with asyncio.timeout(3.0):
-                    while not self._variant_value(
-                        await props.call_get("org.bluez.Adapter1", "Powered")
-                    ):
-                        await asyncio.sleep(0.25)
+            await bluez.power_on(await self._async_get_bus(), adapter_path)
         except Exception as exc:  # noqa: BLE001 - also runs as a background task
             if adapter_path not in self._power_on_failed:
                 _LOGGER.warning(
@@ -511,29 +477,15 @@ class BluetoothManager:
 
     async def _async_device_objects(
         self, normalized_mac: str
-    ) -> list[tuple[str, str | None, bool, bool]]:
+    ) -> list[bluez.DeviceObject]:
         """Return BlueZ's objects for the device, best first.
 
-        Each is (path, adapter path, paired, connected). BlueZ has one object
-        per adapter that has seen the device, including temporary unpaired
-        ones from discovery, so a connected object comes first, then paired
-        ones, then the rest, each group in BlueZ's order.
+        BlueZ has one object per adapter that has seen the device, including
+        temporary unpaired ones from discovery, so a connected object comes
+        first, then paired ones, then the rest, each group in BlueZ's order.
         """
-        obj_manager = await self._async_get_object_manager()
-        objects = await obj_manager.call_get_managed_objects()
-        found: list[tuple[str, str | None, bool, bool]] = []
-        for path, interfaces in objects.items():
-            device_props = interfaces.get("org.bluez.Device1")
-            if not device_props:
-                continue
-            address = self._variant_value(device_props.get("Address"))
-            if not address or address.upper() != normalized_mac:
-                continue
-            adapter_path = self._variant_value(device_props.get("Adapter"))
-            paired = bool(self._variant_value(device_props.get("Paired")))
-            connected = bool(self._variant_value(device_props.get("Connected")))
-            found.append((path, adapter_path or None, paired, connected))
-        found.sort(key=lambda obj: (not obj[3], not obj[2]))
+        found = bluez.devices(await self._async_bluez_objects(), normalized_mac)
+        found.sort(key=lambda device: (not device.connected, not device.paired))
         return found
 
     async def _async_find_device_path(self, mac: str) -> str | None:
@@ -544,36 +496,26 @@ class BluetoothManager:
         """
         normalized_mac = self._normalize_mac(mac)
         objects = await self._async_device_objects(normalized_mac)
-        for _path, adapter_path, paired, connected in objects:
-            if paired or connected:
-                self._remember_device_adapter(normalized_mac, adapter_path)
-            elif adapter_path:
+        for device in objects:
+            if device.paired or device.connected:
+                self._remember_device_adapter(normalized_mac, device.adapter_path)
+            elif device.adapter_path:
                 # The bond there is gone (removed, or the device dropped it);
                 # an adapter is only remembered once pairing on it succeeded
-                self._forget_device_adapter(normalized_mac, adapter_path)
-        return objects[0][0] if objects else None
+                self._forget_device_adapter(normalized_mac, device.adapter_path)
+        return objects[0].path if objects else None
 
     async def _async_get_device_path_for_adapter(
         self, normalized_mac: str, adapter_path: str
     ) -> str | None:
         """Return the device path for a specific adapter if it exists."""
 
-        expected_path = self._device_path_for_adapter(adapter_path, normalized_mac)
-        obj_manager = await self._async_get_object_manager()
-        objects = await obj_manager.call_get_managed_objects()
-        interfaces = objects.get(expected_path)
-        if not interfaces:
+        expected_path = bluez.device_path(adapter_path, normalized_mac)
+        objects = await self._async_bluez_objects()
+        found = bluez.devices({expected_path: objects.get(expected_path, {})})
+        if not found or found[0].address != normalized_mac:
             return None
-        device_props = interfaces.get("org.bluez.Device1")
-        if not device_props:
-            return None
-        address_variant = device_props.get("Address")
-        address = self._variant_value(address_variant) if address_variant else None
-        if not address or address.upper() != normalized_mac:
-            return None
-        if self._variant_value(device_props.get("Paired")) or self._variant_value(
-            device_props.get("Connected")
-        ):
+        if found[0].paired or found[0].connected:
             self._remember_device_adapter(normalized_mac, adapter_path)
         return expected_path
 
@@ -592,12 +534,6 @@ class BluetoothManager:
         await self._async_find_device_path(normalized_mac)
         adapters = self._known_device_adapters(normalized_mac)
         return adapters[0] if adapters else None
-
-    @staticmethod
-    def _device_path_for_adapter(adapter_path: str, mac: str) -> str:
-        """Return deterministic device path for adapter and MAC."""
-
-        return f"{adapter_path}/dev_{mac.replace(':', '_')}"
 
     async def start_background_scanner(self) -> None:
         """Start background Bluetooth scanning to populate device cache."""
@@ -726,10 +662,10 @@ class BluetoothManager:
         ):
             return
         connected = message.body[1].get("Connected")
-        if connected is None or self._variant_value(connected):
+        if connected is None or bluez.variant_value(connected):
             return
         for mac, info in self._connected_devices.items():
-            if message.path == self._device_path_for_adapter(info.adapter_path, mac):
+            if message.path == bluez.device_path(info.adapter_path, mac):
                 self._start_link_lost_task(
                     self._async_handle_link_lost(mac, info.adapter_path)
                 )
@@ -829,44 +765,19 @@ class BluetoothManager:
             ) as exc:  # pragma: no cover - connection errors are rare
                 raise RuntimeError("Failed to connect to D-Bus system bus") from exc
             # Reset cached interfaces when reconnecting
-            self._object_manager = None
             self._adapter_interfaces.clear()
             self._adapter_props.clear()
             self._adapter_paths = []
         return self._bus
 
-    async def _async_get_object_manager(self) -> Any:
-        """Return the shared ObjectManager interface."""
-        if self._object_manager is None:
-            bus = await self._async_get_bus()
-            introspection = await bus.introspect("org.bluez", "/")
-            proxy = bus.get_proxy_object("org.bluez", "/", introspection)
-            self._object_manager = self._proxy_interface(
-                proxy, "org.freedesktop.DBus.ObjectManager"
-            )
-        return self._object_manager
-
-    @staticmethod
-    def _variant_value(value: Any) -> Any:
-        """Unwrap Variant objects returned by dbus_next."""
-        return value.value if hasattr(value, "value") else value
+    async def _async_bluez_objects(self) -> bluez.BluezObjects:
+        """Return BlueZ's objects, asked over the shared bus."""
+        return await bluez.managed_objects(await self._async_get_bus())
 
     async def _async_collect_discovered_devices(self) -> dict[str, str | None]:
         """Return mapping of MAC -> device name for all known devices."""
-        obj_manager = await self._async_get_object_manager()
-        objects = await obj_manager.call_get_managed_objects()
-        devices: dict[str, str | None] = {}
-        for interfaces in objects.values():
-            device_props = interfaces.get("org.bluez.Device1")
-            if not device_props:
-                continue
-            address_variant = device_props.get("Address")
-            name_variant = device_props.get("Name")
-            address = self._variant_value(address_variant) if address_variant else None
-            name = self._variant_value(name_variant) if name_variant else None
-            if address:
-                devices[address] = name
-        return devices
+        objects = await self._async_bluez_objects()
+        return {device.address: device.name for device in bluez.devices(objects)}
 
     async def _async_device_known(self, mac: str) -> bool:
         """Return True if BlueZ currently knows about the device."""
@@ -1050,35 +961,12 @@ class BluetoothManager:
                 f"{interface} is not available on {proxy_obj.path}"
             ) from exc
 
-    async def _async_ensure_adapter_powered(
-        self, adapter_path: str | None = None
-    ) -> None:
-        """Power on one or all adapters when necessary."""
-
-        adapter_paths = (
-            [adapter_path] if adapter_path else await self._async_get_adapter_paths()
-        )
-        for path in adapter_paths:
-            _, adapter_props = await self._async_get_adapter(path)
-            adapter_label = self._adapter_label(path)
-            try:
-                await adapter_props.call_set(
-                    "org.bluez.Adapter1", "Powered", Variant("b", True)
-                )
-            except DBusError as exc:  # pragma: no cover - harmless failures
-                _LOGGER.debug(
-                    "Adapter %s (%s) already powered or cannot power on: %s",
-                    adapter_label,
-                    path,
-                    exc,
-                )
-
     async def _async_device_property(
         self, device_props: Any, property_name: str
     ) -> Any:
         """Read a Device1 property and unwrap the Variant."""
         value = await device_props.call_get("org.bluez.Device1", property_name)
-        return self._variant_value(value)
+        return bluez.variant_value(value)
 
     async def _async_record_connection(
         self,
@@ -1241,7 +1129,7 @@ class BluetoothManager:
                     ensure_discovered=False,
                 )
             except RuntimeError as exc:
-                adapter_label = self._adapter_label(adapter_path)
+                adapter_label = bluez.adapter_name(adapter_path)
                 _LOGGER.debug(
                     "Device %s not available on %s (%s): %s",
                     normalized_mac,
@@ -1265,7 +1153,6 @@ class BluetoothManager:
             stop_scan: Whether to stop scanning after getting results
         """
         adapter_paths = await self._async_refresh_adapters()
-        await self._async_ensure_adapter_powered()
 
         _LOGGER.debug(
             "Discovering on %d adapter(s) for %.1f seconds",
@@ -1783,15 +1670,13 @@ class BluetoothManager:
         )
 
         try:
-            await adapter_props.call_set(
-                "org.bluez.Adapter1", "Powered", Variant("b", True)
-            )
-        except DBusError as exc:
+            await bluez.power_on(bus, adapter_path)
+        except (DBusError, TimeoutError) as exc:
             _LOGGER.warning(
                 "Failed to power on adapter %s (%s) (may already be on): %s",
                 adapter_label,
                 adapter_path,
-                exc,
+                str(exc) or type(exc).__name__,
             )
 
         return cast(Any, adapter), adapter_props
@@ -1813,8 +1698,8 @@ class BluetoothManager:
         in that time is still tried.
         """
         objects = await self._async_pairing_bus_objects(bus)
-        if objects is not None and self._variant_value(
-            objects.get(device_path, {}).get("org.bluez.Device1", {}).get("Paired")
+        if objects is not None and bluez.variant_value(
+            objects.get(device_path, {}).get(bluez.DEVICE_INTERFACE, {}).get("Paired")
         ):
             _LOGGER.debug(
                 "%s already paired on %s (%s); skipping discovery",
@@ -1859,7 +1744,7 @@ class BluetoothManager:
             _LOGGER.debug("Device %s known but not seen; trying anyway", device_path)
             return
 
-        device_paths = [path for path in objects if "/dev_" in path]
+        device_paths = [device.path for device in bluez.devices(objects)]
         _LOGGER.error(
             "Device path %s not found on %s (%s). Available: %s",
             device_path,
@@ -1878,12 +1763,7 @@ class BluetoothManager:
     ) -> dict[str, dict[str, dict[str, Any]]] | None:
         """Return BlueZ's objects via the pairing bus, or None on a D-Bus error."""
         try:
-            introspection = await bus.introspect("org.bluez", "/")
-            proxy_obj = bus.get_proxy_object("org.bluez", "/", introspection)
-            obj_manager = self._proxy_interface(
-                proxy_obj, "org.freedesktop.DBus.ObjectManager"
-            )
-            return await obj_manager.call_get_managed_objects()
+            return await bluez.managed_objects(bus)
         except DBusError as exc:
             _LOGGER.debug("Could not read BlueZ objects: %s", exc)
             return None
@@ -1916,18 +1796,14 @@ class BluetoothManager:
     async def _async_log_available_device_paths(self, bus: MessageBus) -> None:
         """Log available device paths to help debug discovery issues."""
 
-        with contextlib.suppress(DBusError):
-            introspection = await bus.introspect("org.bluez", "/")
-            proxy_obj = bus.get_proxy_object("org.bluez", "/", introspection)
-            obj_manager = self._proxy_interface(
-                proxy_obj, "org.freedesktop.DBus.ObjectManager"
-            )
-            objects = await obj_manager.call_get_managed_objects()
-            device_paths = [path for path in objects if "/dev_" in path]
-            _LOGGER.error(
-                "Available device paths: %s",
-                device_paths if device_paths else "none found",
-            )
+        objects = await self._async_pairing_bus_objects(bus)
+        if objects is None:
+            return
+        device_paths = [device.path for device in bluez.devices(objects)]
+        _LOGGER.error(
+            "Available device paths: %s",
+            device_paths if device_paths else "none found",
+        )
 
     async def _async_handle_existing_pairing(
         self,
@@ -1937,7 +1813,7 @@ class BluetoothManager:
     ) -> bool:
         """Return True if the device is already paired and trusted."""
 
-        adapter_label = self._adapter_label(adapter_path)
+        adapter_label = bluez.adapter_name(adapter_path)
 
         try:
             paired_variant = await device_props.call_get("org.bluez.Device1", "Paired")
@@ -1945,7 +1821,7 @@ class BluetoothManager:
             _LOGGER.debug("Could not check paired status: %s", exc)
             return False
 
-        paired = self._variant_value(paired_variant)
+        paired = bluez.variant_value(paired_variant)
         if not paired:
             return False
 
@@ -1956,7 +1832,7 @@ class BluetoothManager:
             adapter_path,
         )
         trusted_variant = await device_props.call_get("org.bluez.Device1", "Trusted")
-        trusted = self._variant_value(trusted_variant)
+        trusted = bluez.variant_value(trusted_variant)
         if not trusted:
             await device_props.call_set(
                 "org.bluez.Device1", "Trusted", Variant("b", True)
@@ -1998,7 +1874,7 @@ class BluetoothManager:
             # adapter's (the device may be paired on several)
             with contextlib.suppress(DBusError):
                 await adapter.call_remove_device(
-                    self._device_path_for_adapter(target_adapter, normalized_mac)
+                    bluez.device_path(target_adapter, normalized_mac)
                 )
 
         self._forget_device_adapter(normalized_mac, target_adapter)
@@ -2024,7 +1900,7 @@ class BluetoothManager:
             RuntimeError: If BlueZ refuses to remove the device
         """
         normalized_mac = self._normalize_mac(mac)
-        device_path = self._device_path_for_adapter(adapter_path, normalized_mac)
+        device_path = bluez.device_path(adapter_path, normalized_mac)
         adapter, _ = await self._async_get_adapter(adapter_path)
         try:
             await adapter.call_remove_device(device_path)
@@ -2214,7 +2090,7 @@ class BluetoothManager:
                     "pairing another speaker there."
                 )
             if adapter_path in reserved_adapters:
-                adapter_label = self._adapter_label(adapter_path)
+                adapter_label = bluez.adapter_name(adapter_path)
                 raise RuntimeError(
                     f"{adapter_label} ({adapter_path}) is reserved for another speaker. "
                     "Disconnect and unpair it before pairing a new device."
@@ -2333,9 +2209,9 @@ class BluetoothManager:
         else:
             raise RuntimeError(_ADAPTERS_BUSY_ERROR)
 
-        adapter_label = self._adapter_label(target_adapter)
+        adapter_label = bluez.adapter_name(target_adapter)
         if existing_adapter and existing_adapter != target_adapter:
-            old_label = self._adapter_label(existing_adapter)
+            old_label = bluez.adapter_name(existing_adapter)
             _LOGGER.info(
                 "Device %s currently mapped to %s (%s) - moving to %s (%s)",
                 normalized_mac,
@@ -2371,7 +2247,7 @@ class BluetoothManager:
             adapter, _ = await self._async_prepare_adapter_for_pairing(
                 bus, target_adapter, adapter_label
             )
-            device_path = self._device_path_for_adapter(target_adapter, normalized_mac)
+            device_path = bluez.device_path(target_adapter, normalized_mac)
             await self._async_discover_device_on_adapter(
                 bus,
                 adapter,
@@ -2491,7 +2367,6 @@ class BluetoothManager:
         normalized_mac = self._normalize_mac(mac)
 
         await self._async_refresh_adapters()
-        await self._async_ensure_adapter_powered()
         if not self._known_device_adapters(normalized_mac):
             await self._async_get_device_adapter_path(normalized_mac)
 

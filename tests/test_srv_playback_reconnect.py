@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from bleak.backends.device import BLEDevice
 
-from custom_components.skelly_ultra.skelly_ultra_srv import ble_session_manager
+from custom_components.skelly_ultra.skelly_ultra_srv import ble_session_manager, bluez
 from custom_components.skelly_ultra.skelly_ultra_srv.adapter_selection import (
     LiveConstraints,
 )
@@ -84,10 +84,10 @@ def manager(monkeypatch):
 
 
 def use_bluez_objects(monkeypatch, objects: dict) -> None:
-    async def get_objects() -> dict:
+    async def get_objects(bus=None) -> dict:
         return objects
 
-    monkeypatch.setattr(ble_session_manager, "_bluez_objects", get_objects)
+    monkeypatch.setattr(bluez, "managed_objects", get_objects)
 
 
 async def connect(manager) -> str:

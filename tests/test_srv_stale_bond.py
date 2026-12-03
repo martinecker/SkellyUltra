@@ -55,12 +55,10 @@ def make_manager(monkeypatch, error: str | None) -> BluetoothManager:
         return None
 
     monkeypatch.setattr(manager, "_async_refresh_adapters", nothing)
-    monkeypatch.setattr(manager, "_async_ensure_adapter_powered", nothing)
     monkeypatch.setattr(manager, "_async_get_device_adapter_path", nothing)
     monkeypatch.setattr(manager, "_async_confirm_existing_connection", not_connected)
     monkeypatch.setattr(manager, "_async_get_paired_adapter_interfaces", interfaces)
     manager._remember_device_adapter(MAC, HCI0)
-    manager._variant_value = staticmethod(lambda value: value)
     return manager
 
 

@@ -33,24 +33,16 @@ def device_object(adapter: str, *, paired: bool, connected: bool = False) -> dic
     }
 
 
-class FakeObjectManager:
-    def __init__(self, objects: dict) -> None:
-        self.objects = objects
-
-    async def call_get_managed_objects(self) -> dict:
-        return self.objects
-
-
 @pytest.fixture
 def bluez(monkeypatch):
     """Make the manager see the given BlueZ objects."""
     manager = BluetoothManager(allow_scanner=False)
 
     def setup(objects: dict) -> BluetoothManager:
-        async def object_manager():
-            return FakeObjectManager(objects)
+        async def bluez_objects():
+            return objects
 
-        monkeypatch.setattr(manager, "_async_get_object_manager", object_manager)
+        monkeypatch.setattr(manager, "_async_bluez_objects", bluez_objects)
         return manager
 
     return setup

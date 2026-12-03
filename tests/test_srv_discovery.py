@@ -50,12 +50,8 @@ def make_manager(events: list[str], start_errors: dict[str, str] | None = None):
     async def get_adapter(adapter_path: str | None = None):
         return adapters[adapter_path], None
 
-    async def nothing(*args) -> None:
-        return None
-
     manager._async_get_adapter_paths = adapter_paths
     manager._async_refresh_adapters = adapter_paths
-    manager._async_ensure_adapter_powered = nothing
     manager._async_get_adapter = get_adapter
     return manager, adapters
 

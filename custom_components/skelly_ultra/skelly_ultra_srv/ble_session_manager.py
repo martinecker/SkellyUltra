@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 import itertools
 import logging
 import re
-from typing import Any
 import uuid
 
 from bleak import BleakClient, BleakScanner
@@ -22,7 +21,9 @@ from bleak.exc import BleakDBusError
 from dbus_fast import Message as FastMessage, MessageType as FastMessageType
 from dbus_next import BusType, Message, MessageType
 from dbus_next.aio import MessageBus
+from dbus_next.errors import DBusError
 
+from . import bluez
 from .adapter_selection import AdapterChoice, LiveConstraints, choose_adapter
 from .bluez_discovery import run_discovery_call
 from .mtu import acquire_mtu
@@ -110,28 +111,7 @@ def _adapter_of(device: BLEDevice) -> str | None:
     """Return the adapter (e.g. "hci0") whose BlueZ object device is."""
     details = device.details
     path = details.get("path") if isinstance(details, dict) else None
-    if not isinstance(path, str) or not path.startswith("/org/bluez/hci"):
-        return None
-    return path.split("/")[3]
-
-
-async def _bluez_objects() -> dict[str, dict[str, dict[str, Any]]]:
-    """Return BlueZ's objects (path -> interface -> properties as Variants)."""
-    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
-    try:
-        reply = await bus.call(
-            Message(
-                destination="org.bluez",
-                path="/",
-                interface="org.freedesktop.DBus.ObjectManager",
-                member="GetManagedObjects",
-            )
-        )
-    finally:
-        bus.disconnect()
-    if reply.message_type == MessageType.ERROR:
-        raise RuntimeError(f"GetManagedObjects failed: {reply.body}")
-    return reply.body[0]
+    return bluez.adapter_of_path(path) if isinstance(path, str) else None
 
 
 async def _list_adapters() -> list[str]:
@@ -140,15 +120,7 @@ async def _list_adapters() -> list[str]:
     An adapter that doesn't power on (e.g. a dongle whose firmware fails to
     load) still shows up in BlueZ, but can't scan or connect.
     """
-    adapters = []
-    for path, interfaces in (await _bluez_objects()).items():
-        props = interfaces.get("org.bluez.Adapter1")
-        if props is None:
-            continue
-        powered = props.get("Powered")
-        if powered is not None and powered.value:
-            adapters.append(path.rsplit("/", 1)[-1])
-    return sorted(adapters)
+    return bluez.powered_adapter_names(await bluez.managed_objects())
 
 
 def _reset_bleak_bluez_manager() -> None:
@@ -200,7 +172,7 @@ async def _stop_bleak_discovery(
                 message = FastMessage(
                     destination="org.bluez",
                     path=(
-                        f"/org/bluez/{adapter}"
+                        bluez.adapter_path(adapter)
                         if adapter
                         else manager.get_default_adapter()
                     ),
@@ -1111,20 +1083,16 @@ class BLESessionManager:
         if BlueZ can't be asked.
         """
         try:
-            objects = await _bluez_objects()
+            objects = await bluez.managed_objects()
         except Exception:  # Then scanning is all that's left
             _LOGGER.debug("Could not look up %s in BlueZ", address, exc_info=True)
             return {}
         found: dict[str, BLEDevice] = {}
-        for path, interfaces in objects.items():
-            props = interfaces.get("org.bluez.Device1")
-            if not props or "Address" not in props:
-                continue
-            if props["Address"].value.upper() != address:
-                continue
-            values = {key: variant.value for key, variant in props.items()}
-            name = values.get("Alias") or values.get("Name")
-            device = BLEDevice(address, name, {"path": path, "props": values})
+        for known in bluez.devices(objects, address):
+            name = known.props.get("Alias") or known.name
+            device = BLEDevice(
+                address, name, {"path": known.path, "props": dict(known.props)}
+            )
             adapter = _adapter_of(device)
             if adapter in self._scanners:
                 found[adapter] = device
@@ -1151,28 +1119,17 @@ class BLESessionManager:
         """
         bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
         try:
-            reply = await bus.call(
-                Message(
-                    destination="org.bluez",
-                    path="/",
-                    interface="org.freedesktop.DBus.ObjectManager",
-                    member="GetManagedObjects",
-                )
-            )
-            if reply.message_type == MessageType.ERROR:
-                _LOGGER.debug("GetManagedObjects failed: %s", reply.body)
+            try:
+                objects = await bluez.managed_objects(bus)
+            except DBusError as exc:
+                _LOGGER.debug("GetManagedObjects failed: %s", exc)
                 return False
 
             dropped = False
-            for path, interfaces in reply.body[0].items():
-                props = interfaces.get("org.bluez.Device1")
-                if not props or "Address" not in props:
+            for device in bluez.devices(objects, address):
+                if not device.connected:
                     continue
-                if props["Address"].value.upper() != address:
-                    continue
-                connected = props.get("Connected")
-                if not connected or not connected.value:
-                    continue
+                path = device.path
                 if self._link_owned(address):
                     # A connect started while BlueZ was asked: it's its link
                     _LOGGER.debug("Keeping the link to %s: now in use", address)
@@ -1186,9 +1143,9 @@ class BLESessionManager:
                 )
                 result = await bus.call(
                     Message(
-                        destination="org.bluez",
+                        destination=bluez.SERVICE,
                         path=path,
-                        interface="org.bluez.Device1",
+                        interface=bluez.DEVICE_INTERFACE,
                         member="Disconnect",
                     )
                 )

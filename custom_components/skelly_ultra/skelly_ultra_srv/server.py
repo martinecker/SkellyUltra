@@ -17,6 +17,7 @@ from typing import Any, Literal
 
 from aiohttp import web
 
+from . import bluez
 from .adapter_selection import LiveConstraints
 from .audio_player import AudioPlayer, PlayResult
 from .ble_session_manager import BLESessionManager
@@ -299,7 +300,7 @@ class SkellyUltraServer:
     @staticmethod
     def _adapter_name(adapter_path: str | None) -> str | None:
         """Return "hci0" for "/org/bluez/hci0"."""
-        return adapter_path.rsplit("/", 1)[-1] if adapter_path else None
+        return bluez.adapter_name(adapter_path) if adapter_path else None
 
     def _remember_live_address(
         self, ble_address: str | None, live_address: str | None
@@ -403,7 +404,7 @@ class SkellyUltraServer:
                     other_ble,
                 )
                 return None
-        return f"/org/bluez/{adapter}"
+        return bluez.adapter_path(adapter)
 
     def _log_request(self, endpoint: str, data: dict | None) -> None:
         """Log incoming request data in debug mode.

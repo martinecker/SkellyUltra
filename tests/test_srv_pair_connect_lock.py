@@ -73,7 +73,6 @@ def manager(monkeypatch):
 
     monkeypatch.setattr(bluetooth_manager.os, "geteuid", lambda: 1000)
     monkeypatch.setattr(manager, "_async_refresh_adapters", nothing)
-    monkeypatch.setattr(manager, "_async_ensure_adapter_powered", nothing)
     monkeypatch.setattr(manager, "_async_get_device_adapter_path", nothing)
     monkeypatch.setattr(manager, "_async_unpair_device", nothing)
     monkeypatch.setattr(manager, "_async_confirm_existing_connection", not_connected)
