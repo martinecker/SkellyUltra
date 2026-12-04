@@ -129,9 +129,11 @@ START = ["-m", "skelly_ultra_srv"]
 # As older Docker and systemd setups do
 START_OLD = ["-m", "skelly_ultra_srv.server"]
 # Makes /health take a minute, like a long poll or a pairing
+# skelly_ultra_srv first: run from the integration's folder, its import
+# keeps the integration's select.py from shadowing the one asyncio needs
 START_SLOW_CODE = """
-import asyncio
 from skelly_ultra_srv import cli, server
+import asyncio
 
 async def slow(self, request, data):
     await asyncio.sleep(60)
@@ -212,6 +214,8 @@ def test_a_signal_runs_the_cleanup(socket_enabled, start, sig) -> None:
     server = ServerProcess(start, SKELLY_LOG_FILTER="skelly_ultra_srv.server")
     try:
         server.wait_for("background scanner started", timeout=30)
+        # A signal during startup ends the server without its cleanup
+        connect(server.port).close()
         server.process.send_signal(sig)
         server.wait_for("BLE session manager stopped", timeout=15)
         assert server.process.wait(timeout=15) == 0
