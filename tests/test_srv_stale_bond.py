@@ -54,11 +54,11 @@ def make_manager(monkeypatch, error: str | None) -> BluetoothManager:
     async def no_node(mac: str) -> None:
         return None
 
-    monkeypatch.setattr(manager, "_async_refresh_adapters", nothing)
-    monkeypatch.setattr(manager, "_async_get_device_adapter_path", nothing)
+    monkeypatch.setattr(manager._bluez, "refresh_adapters", nothing)
+    monkeypatch.setattr(manager._bluez, "paired_adapter", nothing)
     monkeypatch.setattr(manager, "_async_confirm_existing_connection", not_connected)
     monkeypatch.setattr(manager, "_async_get_paired_adapter_interfaces", interfaces)
-    manager._remember_device_adapter(MAC, HCI0)
+    manager._slots.remember(MAC, HCI0)
     return manager
 
 
@@ -91,14 +91,14 @@ async def test_remove_bond_removes_the_device_on_that_adapter() -> None:
 
     async def get_adapter(adapter_path: str | None = None):
         assert adapter_path == HCI0
-        return adapter, None
+        return adapter
 
-    manager._async_get_adapter = get_adapter
-    manager._remember_device_adapter(MAC, HCI0)
-    manager._remember_device_adapter(MAC, "/org/bluez/hci1")
-    await manager.remove_bond(MAC, HCI0)
+    manager._bluez.adapter = get_adapter
+    manager._slots.remember(MAC, HCI0)
+    manager._slots.remember(MAC, "/org/bluez/hci1")
+    await manager._pairing.remove_bond(MAC, HCI0)
     assert adapter.removed == [f"{HCI0}/dev_1E_59_33_E7_93_88"]
-    assert manager._known_device_adapters(MAC) == ["/org/bluez/hci1"]
+    assert manager._slots.known(MAC) == ["/org/bluez/hci1"]
 
 
 class FakeBtManager:

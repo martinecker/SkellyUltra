@@ -6,7 +6,7 @@ these must match what BlueZ sends and expects back.
 
 from dbus_fast.service import ServiceInterface
 
-from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
+from custom_components.skelly_ultra.skelly_ultra_srv.pairing import (
     PairingAgent,
 )
 

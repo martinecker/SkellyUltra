@@ -195,3 +195,53 @@ async def test_power_on_gives_up_after_the_timeout() -> None:
     async with asyncio.timeout(2):
         with pytest.raises(TimeoutError):
             await bluez.power_on(bus, HCI1, timeout=0.3)
+
+
+class FakeProps:
+    """A device's Properties interface."""
+
+    def __init__(self, trusted, set_error: str = "") -> None:
+        self.trusted = trusted
+        self.set_error = set_error
+        self.sets: list = []
+
+    async def call_get(self, interface: str, name: str):
+        assert (interface, name) == ("org.bluez.Device1", "Trusted")
+        if isinstance(self.trusted, Exception):
+            raise self.trusted
+        return Variant("b", self.trusted)
+
+    async def call_set(self, interface: str, name: str, value) -> None:
+        if self.set_error:
+            raise DBusError(self.set_error, "refused")
+        self.sets.append((interface, name, value.value))
+
+
+async def test_ensure_trusted_sets_it_once() -> None:
+    props = FakeProps(trusted=False)
+
+    assert await bluez.ensure_trusted(props) is True
+    assert props.sets == [("org.bluez.Device1", "Trusted", True)]
+
+    props.trusted = True
+    assert await bluez.ensure_trusted(props) is False
+    assert len(props.sets) == 1
+
+
+async def test_ensure_trusted_sets_it_when_it_cant_be_read() -> None:
+    props = FakeProps(trusted=DBusError("org.bluez.Error.Failed", "no"))
+
+    assert await bluez.ensure_trusted(props) is True
+    assert props.sets == [("org.bluez.Device1", "Trusted", True)]
+
+
+async def test_ensure_trusted_raises_when_setting_fails() -> None:
+    props = FakeProps(trusted=False, set_error="org.bluez.Error.Failed")
+
+    with pytest.raises(DBusError, match="refused"):
+        await bluez.ensure_trusted(props)
+
+
+def test_describe_adapter() -> None:
+    assert bluez.describe_adapter(HCI1) == f"hci1 ({HCI1})"
+    assert bluez.describe_adapter(None) == "unknown adapter"

@@ -1561,7 +1561,11 @@ The server consists of these main components:
 
 1. **server.py**: Main REST API server using aiohttp
    - **cli.py**: Command line options, logging setup and `main()`, which `python -m skelly_ultra_srv` and `run_server.py` call
-2. **bluetooth_manager.py**: Manages Bluetooth connections using D-Bus
+2. **bluetooth_manager.py**: Connects and disconnects Bluetooth classic (audio) links using D-Bus, and notices dropped ones
+   - **pairing.py**: Pairing (the BlueZ agent, and `pair_cli.py` through sudo when not root) and choosing the adapter
+   - **adapter_slots.py**: Which device is connected on each adapter and where each device is paired
+   - **bluez_client.py**: Adapters, device objects and discovery over D-Bus; **bluez.py** has the shared BlueZ helpers
+   - **classic_scanner.py**: Background discovery that caches device names for the by-name endpoints
 3. **audio_player.py**: Manages audio playback using pw-play (PipeWire)
 4. **ble_session_manager.py**: Manages sessions for BLE proxy connections
 

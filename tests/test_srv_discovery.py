@@ -6,8 +6,8 @@ import pytest
 from dbus_fast.errors import DBusError
 
 from custom_components.skelly_ultra.skelly_ultra_srv import (
-    bluetooth_manager,
     bluez_discovery,
+    pairing,
 )
 from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
     BluetoothManager,
@@ -48,11 +48,11 @@ def make_manager(events: list[str], start_errors: dict[str, str] | None = None):
         return [HCI0, HCI1]
 
     async def get_adapter(adapter_path: str | None = None):
-        return adapters[adapter_path], None
+        return adapters[adapter_path]
 
-    manager._async_get_adapter_paths = adapter_paths
-    manager._async_refresh_adapters = adapter_paths
-    manager._async_get_adapter = get_adapter
+    manager._bluez.adapter_paths = adapter_paths
+    manager._bluez.refresh_adapters = adapter_paths
+    manager._bluez.adapter = get_adapter
     return manager, adapters
 
 
@@ -68,10 +68,10 @@ async def test_discovering_a_device_uses_every_adapter_at_once() -> None:
         # Only the second adapter would find it
         return checks == 3
 
-    manager._async_device_known = known
+    manager._bluez.device_known = known
     loop = asyncio.get_running_loop()
     began = loop.time()
-    await manager._async_discover_device(MAC, timeout=8.0)
+    await manager._bluez.discover_device(MAC, timeout=8.0)
 
     assert loop.time() - began < 2.0
     assert events == [
@@ -92,9 +92,9 @@ async def test_discovering_a_device_gives_up_after_its_timeout() -> None:
     async def known(mac: str) -> bool:
         return False
 
-    manager._async_device_known = known
+    manager._bluez.device_known = known
     with pytest.raises(RuntimeError, match="not discovered within"):
-        await manager._async_discover_device(MAC, timeout=0.2)
+        await manager._bluez.discover_device(MAC, timeout=0.2)
     assert events == [f"start {HCI0}", f"start {HCI1}", f"stop {HCI0}", f"stop {HCI1}"]
 
 
@@ -106,8 +106,8 @@ async def test_cache_scan_discovers_on_all_adapters_at_once() -> None:
         events.append("collect")
         return {MAC: "Animated Skelly", "11:22:33:44:55:66": None}
 
-    manager._async_collect_discovered_devices = collect
-    await manager._scan_and_update_cache(scan_duration=0.01)
+    manager._bluez.discovered_devices = collect
+    await manager._scanner._scan(0.01)
 
     assert events == [
         f"start {HCI0}",
@@ -116,15 +116,15 @@ async def test_cache_scan_discovers_on_all_adapters_at_once() -> None:
         f"stop {HCI0}",
         f"stop {HCI1}",
     ]
-    assert manager._device_cache == {"Animated Skelly": MAC}
+    assert manager._scanner._names == {"Animated Skelly": MAC}
 
 
 async def test_discovery_already_running_here_is_left_running() -> None:
     events: list[str] = []
     manager, _ = make_manager(events, {HCI0: IN_PROGRESS})
 
-    started = await manager._async_start_discovery([HCI0, HCI1])
-    await manager._async_stop_discovery(started)
+    started = await manager._bluez.start_discovery([HCI0, HCI1])
+    await manager._bluez.stop_discovery(started)
 
     assert started == [HCI1]
     assert events == [f"start {HCI1}", f"stop {HCI1}"]
@@ -134,7 +134,7 @@ async def test_an_adapter_that_refuses_to_discover_is_skipped() -> None:
     events: list[str] = []
     manager, _ = make_manager(events, {HCI0: "org.bluez.Error.NotReady"})
 
-    started = await manager._async_start_discovery([HCI0, HCI1])
+    started = await manager._bluez.start_discovery([HCI0, HCI1])
     assert started == [HCI1]
     assert events == [f"start {HCI1}"]
 
@@ -148,7 +148,7 @@ async def test_an_adapter_that_does_not_answer_is_skipped() -> None:
         raise bluez_discovery.DiscoveryTimeoutError("no answer")
 
     adapters[HCI0].call_start_discovery = no_answer
-    started = await manager._async_start_discovery([HCI0, HCI1])
+    started = await manager._bluez.start_discovery([HCI0, HCI1])
     assert started == [HCI1]
 
 
@@ -158,7 +158,7 @@ async def test_discovery_fails_when_every_adapter_refuses() -> None:
     manager, _ = make_manager(events, errors)
 
     with pytest.raises(DBusError):
-        await manager._async_start_discovery([HCI0, HCI1])
+        await manager._bluez.start_discovery([HCI0, HCI1])
     assert events == []
 
 
@@ -173,7 +173,7 @@ async def test_a_start_that_ends_after_its_caller_gave_up_is_stopped() -> None:
         await plain_start()
 
     adapters[HCI0].call_start_discovery = slow_start
-    caller = asyncio.create_task(manager._async_start_discovery([HCI0]))
+    caller = asyncio.create_task(manager._bluez.start_discovery([HCI0]))
     await asyncio.sleep(0.01)
     caller.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -189,7 +189,7 @@ def pairing_manager(
     monkeypatch, objects_seen: list[dict | None], discovery_time: float = 1.0
 ):
     """A manager whose pairing bus returns objects_seen, one per look."""
-    monkeypatch.setattr(bluetooth_manager, "PAIRING_DISCOVERY_TIME", discovery_time)
+    monkeypatch.setattr(pairing, "PAIRING_DISCOVERY_TIME", discovery_time)
     manager = BluetoothManager(allow_scanner=False)
     looks = iter(objects_seen)
     last: list[dict | None] = [None]
@@ -198,7 +198,7 @@ def pairing_manager(
         last[0] = next(looks, last[0])
         return last[0]
 
-    manager._async_pairing_bus_objects = bus_objects
+    manager._pairing._async_pairing_bus_objects = bus_objects
     return manager
 
 
@@ -207,7 +207,7 @@ def device(**props) -> dict:
 
 
 async def discover(manager, events: list[str]) -> None:
-    await manager._async_discover_device_on_adapter(
+    await manager._pairing._async_discover_device_on_adapter(
         None, FakeAdapter(HCI1, events), HCI1, "hci1", DEVICE_PATH, MAC
     )
 

@@ -53,7 +53,7 @@ def make_manager(monkeypatch, *, connected_now: bool | None = False):
     """A manager tracking MAC on hci0; connected_now=None: object is gone."""
     manager = BluetoothManager(allow_scanner=False)
     manager._connected_devices[MAC] = DeviceInfo("Skelly", MAC, HCI0, "node")
-    manager._adapter_connections[HCI0] = MAC
+    manager._slots.occupy(HCI0, MAC)
     lost: list[str] = []
 
     async def on_lost(mac: str) -> None:
@@ -64,7 +64,7 @@ def make_manager(monkeypatch, *, connected_now: bool | None = False):
             raise RuntimeError("Device not found")
         return FakeDevice(), FakeProps(connected_now)
 
-    monkeypatch.setattr(manager, "_async_get_device_interfaces", interfaces)
+    monkeypatch.setattr(manager._bluez, "device_interfaces", interfaces)
     manager.set_link_lost_callback(on_lost)
     return manager, lost
 
@@ -91,7 +91,7 @@ async def test_dropped_link_is_forgotten_and_reported(monkeypatch) -> None:
 
     assert lost == [MAC]
     assert MAC not in manager.get_connected_devices()
-    assert manager._adapter_connections[HCI0] is None
+    assert manager._slots.occupant(HCI0) is None
 
 
 async def test_gone_device_object_counts_as_dropped(monkeypatch) -> None:
@@ -149,7 +149,7 @@ async def test_link_back_up_by_then_is_kept(monkeypatch) -> None:
 async def test_device_reconnected_on_another_adapter_is_kept(monkeypatch) -> None:
     manager, lost = make_manager(monkeypatch)
 
-    async with manager._device_lock(MAC):
+    async with manager._slots.device_lock(MAC):
         manager._on_bus_message(changed(DEV_PATH, {"Connected": Variant("b", False)}))
         # A connect holding the lock moved the device to hci1
         manager._connected_devices[MAC] = DeviceInfo("Skelly", MAC, HCI1, "node")
@@ -213,11 +213,11 @@ async def test_stale_check_report_survives_a_scanner_pause(monkeypatch) -> None:
         await check
 
     # The device stays locked (no reconnect) until the report is done
-    assert manager._device_lock(MAC).locked()
+    assert manager._slots.device_lock(MAC).locked()
     release.set()
     await settle(manager)
     assert finished == [MAC]
-    assert not manager._device_lock(MAC).locked()
+    assert not manager._slots.device_lock(MAC).locked()
 
 
 async def test_stale_check_does_not_wait_for_the_report(monkeypatch) -> None:
@@ -258,7 +258,7 @@ async def test_stale_check_keeps_a_link_a_connect_brought_back(
     monkeypatch.setattr(bt_module, "resolve_bluez_output_node", no_node)
     monkeypatch.setattr(manager, "_async_disconnect", disconnect)
 
-    async with manager._device_lock(MAC):
+    async with manager._slots.device_lock(MAC):
         await manager._async_validate_connected_devices()
         # A connect holding the lock recorded the link afresh
         manager._connected_devices[MAC] = DeviceInfo("Skelly", MAC, HCI0, "node")
@@ -304,7 +304,7 @@ async def test_watch_starts_once_and_stops(monkeypatch) -> None:
     async def get_bus():
         return bus
 
-    monkeypatch.setattr(manager, "_async_get_bus", get_bus)
+    monkeypatch.setattr(manager._bluez, "bus", get_bus)
 
     await manager.start_link_watch()
     await manager.start_link_watch()
@@ -313,7 +313,7 @@ async def test_watch_starts_once_and_stops(monkeypatch) -> None:
     assert len(bus.handlers) == 1
 
     # A drop being handled when the server shuts down
-    hold = manager._device_lock(MAC)
+    hold = manager._slots.device_lock(MAC)
     await hold.acquire()
     bus.handlers[0](changed(DEV_PATH, {"Connected": Variant("b", False)}))
     pending = set(manager._link_lost_tasks)
@@ -348,7 +348,7 @@ async def test_connect_waits_for_the_drop_to_be_handled(monkeypatch) -> None:
 
     async def connect() -> None:
         # Like connect_by_mac: one pair/connect/disconnect per device
-        async with manager._device_lock(MAC):
+        async with manager._slots.device_lock(MAC):
             order.append("connect")
 
     connecting = asyncio.create_task(connect())
@@ -369,7 +369,7 @@ async def test_watch_refused_by_dbus_raises(monkeypatch) -> None:
     async def get_bus():
         return bus
 
-    monkeypatch.setattr(manager, "_async_get_bus", get_bus)
+    monkeypatch.setattr(manager._bluez, "bus", get_bus)
 
     with pytest.raises(RuntimeError, match="Could not watch"):
         await manager.start_link_watch()

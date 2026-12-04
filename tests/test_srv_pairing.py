@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from custom_components.skelly_ultra.skelly_ultra_srv import (
-    bluetooth_manager,
     pair_cli,
+    pairing,
 )
 from custom_components.skelly_ultra.skelly_ultra_srv import (
     server as server_module,
@@ -133,7 +133,7 @@ async def test_sudo_pairing_passes_values_as_arguments(monkeypatch) -> None:
     started = fake_exec(monkeypatch, process)
     manager = manager_without_scanner()
 
-    assert await manager._pair_with_sudo(MAC.lower(), "1234", HCI0, 30)
+    assert await manager._pairing._pair_with_sudo(MAC.lower(), "1234", HCI0, 30)
 
     assert len(started) == 1
     assert started[0]["args"] == [
@@ -171,21 +171,23 @@ async def test_sudo_pairing_refuses_bad_values(
 ) -> None:
     started = fake_exec(monkeypatch, FakeProcess(pair_cli.EXIT_PAIRED))
     with pytest.raises(RuntimeError, match="Cannot pair"):
-        await manager_without_scanner()._pair_with_sudo(mac, pin, adapter, timeout)
+        await manager_without_scanner()._pairing._pair_with_sudo(
+            mac, pin, adapter, timeout
+        )
     assert started == []
 
 
 async def test_sudo_password_needed_is_explained(monkeypatch) -> None:
     fake_exec(monkeypatch, FakeProcess(1, b"sudo: a password is required\n"))
     with pytest.raises(RuntimeError, match="passwordless sudo"):
-        await manager_without_scanner()._pair_with_sudo(MAC, "1234", HCI0, 30)
+        await manager_without_scanner()._pairing._pair_with_sudo(MAC, "1234", HCI0, 30)
 
 
 async def test_failed_pairing_reports_its_last_line(monkeypatch) -> None:
     stderr = b"[pair_cli] INFO - Pairing\n[pair_cli] ERROR - Pairing failed: boom\n"
     fake_exec(monkeypatch, FakeProcess(pair_cli.EXIT_FAILED, stderr))
     with pytest.raises(RuntimeError, match=r"exit code 3\): .*Pairing failed: boom"):
-        await manager_without_scanner()._pair_with_sudo(MAC, "1234", HCI0, 30)
+        await manager_without_scanner()._pairing._pair_with_sudo(MAC, "1234", HCI0, 30)
 
 
 class HangingProcess(FakeProcess):
@@ -219,9 +221,9 @@ async def test_a_hanging_sudo_pairing_is_terminated(monkeypatch) -> None:
     process = HangingProcess()
     fake_exec(monkeypatch, process)
     monkeypatch.setattr(pair_cli, "PAIRING_OVERHEAD", 0.0)
-    monkeypatch.setattr(bluetooth_manager, "SUDO_PAIRING_MARGIN", 0.0)
+    monkeypatch.setattr(pairing, "SUDO_PAIRING_MARGIN", 0.0)
     with pytest.raises(RuntimeError, match="timed out after 1s"):
-        await manager_without_scanner()._pair_with_sudo(MAC, "1234", HCI0, 1)
+        await manager_without_scanner()._pairing._pair_with_sudo(MAC, "1234", HCI0, 1)
     # Terminated, not killed: sudo can't pass SIGKILL on to pair_cli
     assert process.signals == ["TERM"]
 
@@ -230,7 +232,7 @@ async def test_a_cancelled_sudo_pairing_is_terminated(monkeypatch) -> None:
     process = HangingProcess()
     started = fake_exec(monkeypatch, process)
     task = asyncio.create_task(
-        manager_without_scanner()._pair_with_sudo(MAC, "1234", HCI0, 30)
+        manager_without_scanner()._pairing._pair_with_sudo(MAC, "1234", HCI0, 30)
     )
     while not started:
         await asyncio.sleep(0)

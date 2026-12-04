@@ -6,6 +6,7 @@ Disconnect() on an adapter that has no link to it does nothing.
 
 import pytest
 
+from custom_components.skelly_ultra.skelly_ultra_srv import bluez
 from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
     BluetoothManager,
 )
@@ -36,45 +37,45 @@ def manager(monkeypatch) -> BluetoothManager:
         # Without an adapter, BlueZ's first object for the MAC: hci0's
         return FakeDevice(adapter_path or HCI0, manager.disconnects), None
 
-    monkeypatch.setattr(manager, "_async_device_property", device_property)
-    monkeypatch.setattr(manager, "_async_get_device_interfaces", device_interfaces)
+    monkeypatch.setattr(bluez, "device_property", device_property)
+    monkeypatch.setattr(manager._bluez, "device_interfaces", device_interfaces)
     return manager
 
 
 async def test_disconnect_goes_to_the_connected_adapter(manager) -> None:
     # Known on both adapters (hci0 first), connected on hci1
-    manager._remember_device_adapter(MAC, HCI0)
+    manager._slots.remember(MAC, HCI0)
     await manager._async_record_connection(MAC, MAC, HCI1, None)
-    assert manager._known_device_adapters(MAC)[0] == HCI0
+    assert manager._slots.known(MAC)[0] == HCI0
 
     assert await manager.disconnect(MAC)
 
     assert manager.disconnects == [HCI1]
-    assert manager._adapter_connections[HCI1] is None
+    assert manager._slots.occupant(HCI1) is None
     assert manager.get_connected_devices() == {}
 
 
 async def test_an_unknown_device_frees_its_adapter(manager, monkeypatch) -> None:
-    manager._remember_device_adapter(MAC, HCI0)
+    manager._slots.remember(MAC, HCI0)
     await manager._async_record_connection(MAC, MAC, HCI1, None)
 
     async def unknown(mac, **kwargs):
         raise RuntimeError("unknown to BlueZ")
 
-    monkeypatch.setattr(manager, "_async_get_device_interfaces", unknown)
+    monkeypatch.setattr(manager._bluez, "device_interfaces", unknown)
 
     assert await manager.disconnect(MAC)
 
-    assert manager._adapter_connections[HCI1] is None
+    assert manager._slots.occupant(HCI1) is None
     assert manager.get_connected_devices() == {}
 
 
 async def test_a_forgotten_device_frees_its_adapter(manager) -> None:
     # Recorded on hci1 but no longer in the connected list
-    manager._remember_device_adapter(MAC, HCI0)
-    manager._adapter_connections[HCI1] = MAC
+    manager._slots.remember(MAC, HCI0)
+    manager._slots.occupy(HCI1, MAC)
 
     assert await manager.disconnect(MAC)
 
-    assert manager._adapter_connections[HCI1] is None
+    assert manager._slots.occupant(HCI1) is None
     assert manager.disconnects == []

@@ -100,7 +100,7 @@ def _parse_args(argv: list[str]) -> argparse.Namespace:
 
 async def _pair(mac: str, pin: str, adapter_path: str, timeout: float) -> bool:
     """Pair and trust the device with a BluetoothManager of our own."""
-    # Imported here: bluetooth_manager imports this module
+    # Imported here: pairing (and so bluetooth_manager) imports this module
     from .bluetooth_manager import BluetoothManager
 
     manager = BluetoothManager(allow_scanner=False)

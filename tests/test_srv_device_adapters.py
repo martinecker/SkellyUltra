@@ -42,7 +42,7 @@ def bluez(monkeypatch):
         async def bluez_objects():
             return objects
 
-        monkeypatch.setattr(manager, "_async_bluez_objects", bluez_objects)
+        monkeypatch.setattr(manager._bluez, "objects", bluez_objects)
         return manager
 
     return setup
@@ -56,8 +56,8 @@ async def test_a_paired_object_wins_over_a_discovery_one(bluez) -> None:
         }
     )
 
-    assert await manager._async_find_device_path(MAC) == device_path(HCI1)
-    assert manager._known_device_adapters(MAC) == [HCI1]
+    assert await manager._bluez.find_device_path(MAC) == device_path(HCI1)
+    assert manager._slots.known(MAC) == [HCI1]
 
 
 async def test_a_connected_object_comes_first(bluez) -> None:
@@ -69,18 +69,18 @@ async def test_a_connected_object_comes_first(bluez) -> None:
         }
     )
 
-    assert await manager._async_get_device_adapter_path(MAC) == HCI1
+    assert await manager._bluez.paired_adapter(MAC) == HCI1
     # Every adapter it is paired on, none where it was only discovered
-    assert manager._known_device_adapters(MAC) == [HCI1, HCI0]
+    assert manager._slots.known(MAC) == [HCI1, HCI0]
 
 
 async def test_an_object_only_from_discovery_is_not_remembered(bluez) -> None:
     manager = bluez({device_path(HCI0): device_object(HCI0, paired=False)})
 
-    assert await manager._async_find_device_path(MAC) == device_path(HCI0)
-    assert await manager._async_get_device_adapter_path(MAC) is None
-    assert await manager._async_get_device_path_for_adapter(MAC, HCI0)
-    assert manager._known_device_adapters(MAC) == []
+    assert await manager._bluez.find_device_path(MAC) == device_path(HCI0)
+    assert await manager._bluez.paired_adapter(MAC) is None
+    assert await manager._bluez.device_path_on(MAC, HCI0)
+    assert manager._slots.known(MAC) == []
 
 
 async def test_connect_finds_the_device_paired_on_hci1(bluez, monkeypatch) -> None:
@@ -91,18 +91,18 @@ async def test_connect_finds_the_device_paired_on_hci1(bluez, monkeypatch) -> No
             device_path(HCI1): device_object(HCI1, paired=True),
         }
     )
-    manager._adapter_paths = [HCI0, HCI1]
+    manager._slots.paths = [HCI0, HCI1]
 
     async def device_interfaces(mac, *, adapter_path=None, **kwargs):
-        path = await manager._async_get_device_path_for_adapter(mac, adapter_path)
+        path = await manager._bluez.device_path_on(mac, adapter_path)
         if path is None:
             raise RuntimeError("not on this adapter")
         return path, None
 
-    monkeypatch.setattr(manager, "_async_get_device_interfaces", device_interfaces)
+    monkeypatch.setattr(manager._bluez, "device_interfaces", device_interfaces)
 
     # What connect_by_mac does before it picks an adapter
-    await manager._async_get_device_adapter_path(MAC)
+    await manager._bluez.paired_adapter(MAC)
     adapters, interfaces = await manager._async_get_paired_adapter_interfaces(MAC)
 
     assert adapters == [HCI1]
@@ -118,12 +118,12 @@ async def test_an_adapter_whose_bond_is_gone_is_forgotten(bluez) -> None:
             device_path(HCI1): device_object(HCI1, paired=False),
         }
     )
-    manager._remember_device_adapter(MAC, HCI0)
-    manager._remember_device_adapter(MAC, HCI1)
+    manager._slots.remember(MAC, HCI0)
+    manager._slots.remember(MAC, HCI1)
 
-    await manager._async_find_device_path(MAC)
+    await manager._bluez.find_device_path(MAC)
 
-    assert manager._known_device_adapters(MAC) == [HCI0]
+    assert manager._slots.known(MAC) == [HCI0]
 
 
 async def test_unpair_removes_the_object_on_the_target_adapter(
@@ -146,11 +146,11 @@ async def test_unpair_removes_the_object_on_the_target_adapter(
             removed.append((self.path, path))
 
     async def get_adapter(path):
-        return FakeAdapter(path), None
+        return FakeAdapter(path)
 
-    monkeypatch.setattr(manager, "_async_get_adapter", get_adapter)
+    monkeypatch.setattr(manager._bluez, "adapter", get_adapter)
 
-    await manager._async_unpair_device(MAC, HCI0)
+    await manager._pairing._async_unpair_device(MAC, HCI0)
 
     assert removed == [(HCI0, device_path(HCI0))]
-    assert manager._known_device_adapters(MAC) == [HCI1]
+    assert manager._slots.known(MAC) == [HCI1]

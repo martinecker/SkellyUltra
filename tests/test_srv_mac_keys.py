@@ -6,6 +6,7 @@ looking up, disconnecting or unpairing with another finds the same entry.
 
 import pytest
 
+from custom_components.skelly_ultra.skelly_ultra_srv import bluez
 from custom_components.skelly_ultra.skelly_ultra_srv.bluetooth_manager import (
     BluetoothManager,
 )
@@ -34,8 +35,8 @@ def manager(monkeypatch) -> BluetoothManager:
     async def device_interfaces(mac, **kwargs):
         return device, None
 
-    monkeypatch.setattr(manager, "_async_device_property", device_property)
-    monkeypatch.setattr(manager, "_async_get_device_interfaces", device_interfaces)
+    monkeypatch.setattr(bluez, "device_property", device_property)
+    monkeypatch.setattr(manager._bluez, "device_interfaces", device_interfaces)
     return manager
 
 
@@ -60,7 +61,7 @@ async def test_disconnect_with_another_spelling_leaves_nothing(manager) -> None:
 
     assert manager.get_connected_devices() == {}
     assert manager.fake_device.disconnects == 1
-    assert manager._adapter_connections.get(HCI0) is None
+    assert manager._slots.occupant(HCI0) is None
 
 
 async def test_disconnect_all_disconnects_each_device_once(manager) -> None:
@@ -87,12 +88,12 @@ async def test_unpair_with_another_spelling_forgets_the_device(
         return HCI0 + "/dev_" + mac.replace(":", "_")
 
     async def get_adapter(path):
-        return FakeAdapter(), None
+        return FakeAdapter()
 
-    monkeypatch.setattr(manager, "_async_find_device_path", device_path)
-    monkeypatch.setattr(manager, "_async_get_adapter", get_adapter)
-    await manager._async_unpair_device(MAC.lower(), HCI0)
+    monkeypatch.setattr(manager._bluez, "find_device_path", device_path)
+    monkeypatch.setattr(manager._bluez, "adapter", get_adapter)
+    await manager._pairing._async_unpair_device(MAC.lower(), HCI0)
 
     assert removed == [HCI0 + "/dev_" + MAC.replace(":", "_")]
     assert manager.get_connected_devices() == {}
-    assert manager._adapter_connections.get(HCI0) is None
+    assert manager._slots.occupant(HCI0) is None

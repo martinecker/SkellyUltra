@@ -160,12 +160,12 @@ async def run_like_aiohttp(cleanup) -> None:
 async def test_classic_scanner_stops_in_aiohttps_cleanup() -> None:
     manager = BluetoothManager(allow_scanner=False)
     scanner = asyncio.create_task(asyncio.sleep(60))
-    manager._scanner_task = scanner
+    manager._scanner._task = scanner
 
     await run_like_aiohttp(manager.stop_background_scanner)
 
     assert scanner.cancelled()
-    assert manager._scanner_task is None
+    assert manager._scanner._task is None
 
 
 async def test_a_cancelled_caller_stops_waiting_for_the_scanner() -> None:
@@ -178,7 +178,7 @@ async def test_a_cancelled_caller_stops_waiting_for_the_scanner() -> None:
         finally:
             await release.wait()
 
-    scanner = manager._scanner_task = asyncio.create_task(slow_to_stop())
+    scanner = manager._scanner._task = asyncio.create_task(slow_to_stop())
     await asyncio.sleep(0)
     caller = asyncio.create_task(manager.stop_background_scanner())
     await asyncio.sleep(0.05)
