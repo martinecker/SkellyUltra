@@ -69,6 +69,9 @@ function allStates(): Record<string, HassEntity> {
 		entity(HEAD.effect_mode_entity as string, "Static"),
 		entity(HEAD.effect_speed_entity as string, "0"),
 		entity(HEAD.color_cycle_entity as string, "on"),
+		entity(CONTROLS.light_scene_entity as string, "Custom", {
+			options: ["Custom", "Halloween", "Christmas"],
+		}),
 	];
 	return Object.fromEntries(list.map((e) => [e.entity_id, e]));
 }
@@ -520,5 +523,101 @@ describe("live controls", () => {
 		});
 		expect(all(el, "button.eye")).toEqual([]);
 		expect(text(el)).not.toContain("Eye icon");
+	});
+});
+
+describe("live light scene", () => {
+	const sceneId = CONTROLS.light_scene_entity as string;
+	const scenePicker = (el: SkLiveControls) =>
+		q<HTMLSelectElement>(el, "select.scene");
+	const colorOf = (el: SkLiveControls, channel: number) =>
+		light(el, channel).querySelector("input.color") as HTMLInputElement;
+	const cycleOf = (el: SkLiveControls, channel: number) =>
+		light(el, channel).querySelector("input.cycle") as HTMLInputElement;
+
+	it("switches the scene through its select", async () => {
+		const { el, hass } = await show();
+		expect(scenePicker(el).value).toBe("0");
+		expect(colorOf(el, 0).disabled).toBe(false);
+		expect(cycleOf(el, 1).disabled).toBe(false);
+
+		change(scenePicker(el), "1");
+		await el.updateComplete;
+		expect(lastCall(hass)).toEqual([
+			"select",
+			"select_option",
+			{ entity_id: sceneId, option: "Halloween" },
+		]);
+		// Shown at once, before the select reports back
+		expect(scenePicker(el).value).toBe("1");
+		expect(colorOf(el, 0).disabled).toBe(true);
+		expect(text(el)).toContain("The scene plays its own colors");
+	});
+
+	it("grays out color and color cycle in a preset", async () => {
+		const states = allStates();
+		states[sceneId] = entity(sceneId, "Christmas", {
+			options: ["Custom", "Halloween", "Christmas"],
+		});
+		const { el } = await show({ hass: fakeHass(states) });
+		// happy-dom picks the wrong option on the first render; browsers
+		// follow the selected attribute
+		expect(
+			scenePicker(el).querySelector("option[selected]")?.textContent?.trim(),
+		).toBe("Christmas");
+		for (const channel of [0, 1]) {
+			expect(colorOf(el, channel).disabled).toBe(true);
+			expect(colorOf(el, channel).title).toBe(
+				"The light scene plays its own colors",
+			);
+			expect(cycleOf(el, channel).disabled).toBe(true);
+		}
+		// Brightness and effect still apply
+		expect(
+			(light(el, 0).querySelector("input.brightness") as HTMLInputElement)
+				.disabled,
+		).toBe(false);
+		expect(
+			(light(el, 0).querySelector("select.mode") as HTMLSelectElement).disabled,
+		).toBe(false);
+	});
+
+	it("shows a scene newer firmware has by its number", async () => {
+		const states = allStates();
+		states[sceneId] = entity(sceneId, "unknown", {
+			options: ["Custom", "Halloween", "Christmas"],
+			scene_number: 5,
+		});
+		const { el, hass } = await show({ hass: fakeHass(states) });
+		expect(
+			scenePicker(el).querySelector("option[selected]")?.textContent?.trim(),
+		).toBe("Scene 5");
+		expect(colorOf(el, 0).disabled).toBe(true);
+		change(scenePicker(el), "0");
+		expect(lastCall(hass)).toEqual([
+			"select",
+			"select_option",
+			{ entity_id: sceneId, option: "Custom" },
+		]);
+	});
+
+	it("is left out without scenes or before the Skelly said its scene", async () => {
+		const unknown = allStates();
+		unknown[sceneId] = entity(sceneId, "unknown", {
+			options: ["Custom", "Halloween", "Christmas"],
+		});
+		const { el } = await show({ hass: fakeHass(unknown) });
+		expect(scenePicker(el)).toBeNull();
+		expect(colorOf(el, 0).disabled).toBe(false);
+
+		const noScenes = await show({
+			profile: { ...PROFILE, light_scenes: [] },
+		});
+		expect(scenePicker(noScenes.el)).toBeNull();
+
+		const noEntity = await show({
+			controls: { ...CONTROLS, light_scene_entity: null },
+		});
+		expect(scenePicker(noEntity.el)).toBeNull();
 	});
 });

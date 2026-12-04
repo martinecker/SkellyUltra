@@ -20,8 +20,15 @@ from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .client_adapter import SkellyClientAdapter
-from .const import DOMAIN, has_capability
+from .const import (
+    CAPABILITY_LIGHT_SCENES,
+    CAPABILITY_SET_ALL_LIGHTS,
+    DOMAIN,
+    has_capability,
+)
+from .file_settings import LightSettings
 from .helpers import DeviceLoggerAdapter, files_updated_signal, get_device_profile
+from .live_light_scene import track_live_custom_colors
 from .playback_guard import PlaybackGuard
 from .settings_sync import SettingsSync
 from .skelly_ultra_pkg import parser
@@ -81,6 +88,10 @@ class SkellyCoordinator(DataUpdateCoordinator):
         # Firmware version number (e.g. 68 for v68), read on every connect;
         # None until a device answered
         self.firmware_version: int | None = None
+        # The live lights' colors (rgb and color cycle per channel) from
+        # before a light scene preset, which Custom brings back; None if
+        # there are none (see live_light_scene)
+        self.live_custom_colors: dict[int, LightSettings] | None = None
         self.settings_sync = SettingsSync(self, entry, self._logger)
         # Independent of _updates_paused (the Connected switch): holds off BLE
         # polling while the device plays an internal file.
@@ -102,6 +113,15 @@ class SkellyCoordinator(DataUpdateCoordinator):
         isn't known yet.
         """
         return has_capability(self.profile, capability, self.firmware_version)
+
+    def supports_light_scenes(self) -> bool:
+        """Return whether the firmware has light scenes and can set them.
+
+        Only the set-all-lights command (F1) sets a scene, so both are needed.
+        """
+        return self.has_capability(CAPABILITY_LIGHT_SCENES) and self.has_capability(
+            CAPABILITY_SET_ALL_LIGHTS
+        )
 
     async def _async_on_connected(self) -> None:
         """Read the firmware version, then let settings sync push its settings.
@@ -638,6 +658,8 @@ class SkellyCoordinator(DataUpdateCoordinator):
 
                 # Extract eye, action, and light info from the parsed live_mode event
                 eye = getattr(live_mode, "eye_icon", None)
+                # The live light scene (None: the firmware reports none)
+                scene = getattr(live_mode, "scene", None)
                 action = getattr(live_mode, "action", None)
                 # live_mode.lights is a list of LightInfo objects
                 light0 = None
@@ -717,6 +739,8 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     "pin_code": pin_code,
                     # Firmware version as shown, e.g. "v68"; read on connect
                     "firmware_version": format_firmware_version(self.firmware_version),
+                    # LightScene number, or None on firmware without scenes
+                    "light_scene": int(scene) if scene is not None else None,
                     # lights is a list of small dicts with brightness, rgb, effect_mode, color_cycle, and effect_speed
                     "lights": [
                         self._light_state_dict(light0),
@@ -755,6 +779,8 @@ class SkellyCoordinator(DataUpdateCoordinator):
                             current_counter,
                             start_counter,
                         )
+
+                track_live_custom_colors(self, self.data, result_data)
 
                 if optimistic_update_occurred:
                     self._logger.debug(

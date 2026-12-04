@@ -22,6 +22,9 @@ export interface FileEntry {
 	movement_bits: number; // the raw value from the device
 	eye_icon: number | null; // 1-based; null on profiles without eye icons
 	lights: LightSettings[];
+	// LightScene value (DeviceProfile.light_scenes); null on firmware without
+	// light scenes, or if the Skelly didn't say
+	light_scene: number | null;
 }
 
 export interface MovementInfo {
@@ -41,6 +44,14 @@ export interface EyeIconInfo {
 	url: string;
 }
 
+// A light scene. A preset (every one but Custom, value 0) plays its own
+// colors, which `lights` gives per light channel (none for Custom).
+export interface LightSceneInfo {
+	value: number;
+	label: string;
+	lights: { channel: number; rgb: [number, number, number] }[];
+}
+
 export interface DeviceProfile {
 	type: string; // ultra_skelly, skelly_12ft, lethal_lily or ultra_santa
 	display_name: string;
@@ -50,6 +61,8 @@ export interface DeviceProfile {
 	eye_icons: EyeIconInfo[]; // empty on profiles without eye icons
 	max_effect_speed: number;
 	max_filename_length: number; // including the .mp3 extension
+	// Empty on firmware without light scenes (or before it is known)
+	light_scenes: LightSceneInfo[];
 }
 
 export type TransferStatus =
@@ -116,6 +129,9 @@ export interface LiveControls {
 	// In profile order, like DeviceProfile.movements
 	movements: { part: string; entity: string | null }[];
 	trigger_movement_entity: string | null;
+	// The live light scene select; options are DeviceProfile.light_scenes'
+	// labels. Only on firmware with light scenes.
+	light_scene_entity: string | null;
 	// In profile order, like DeviceProfile.lights
 	lights: LiveLight[];
 }

@@ -19,6 +19,7 @@ There is a companion project that provides a fully web browser-based controller 
 - [🎮 Usage](#-usage)
   - [💀 Skelly Panel and Dashboard Card](#-skelly-panel-and-dashboard-card)
   - [📦 Available Entities](#-available-entities)
+  - [🎃 Light Scenes](#-light-scenes)
   - [🔊 Playing Audio](#-playing-audio)
   - [🤖 Automation Examples](#-automation-examples)
   - [🎭 Perform: Lines with a Matching Mood](#-perform-lines-with-a-matching-mood)
@@ -42,6 +43,7 @@ There is a companion project that provides a fully web browser-based controller 
 - 🔘 **Button entities**: Trigger Movement (performs one movement using the enabled movement switches), Push Settings to Skelly, Clear Perform History
 - 🎚️ **Number entities**: Volume control, effect speed per light channel
 - 🎨 **Select entities**: Effect mode per light channel — Static/Strobe/Pulse (Ultra Skelly and 12ft Skelly), Flickering/Pulsing/Chasing (Lethal Lily) or Static/Sparkle/Pulsing (Ultra Santa)
+- 🎃 **Light scenes**: Custom, Halloween or Christmas, live (Light Scene select) and per file (`edit_file`), on firmware that has them (see [Light Scenes](#-light-scenes))
 - 🎵 **Media Player entities**:
   - **Live Mode Speaker**: Play audio to the device's Bluetooth speaker (when Live Mode is enabled)
     - Supports TTS (Text-to-Speech) services
@@ -52,7 +54,7 @@ There is a companion project that provides a fully web browser-based controller 
     - File metadata available as entity attributes
     - Select files by name
 - ⚙️ **Services**: Play/stop individual files stored on the device, enable classic Bluetooth
-- 📁 **File management**: Upload files from a path, URL or the media browser (`send_file`) or from any text-to-speech engine (`send_file_from_tts`); change a file's movement, eyes and lights (`edit_file`); choose which files play and in what order (`set_file_order`); delete files; plus a websocket API for a file manager UI
+- 📁 **File management**: Upload files from a path, URL or the media browser (`send_file`) or from any text-to-speech engine (`send_file_from_tts`); change a file's movement, eyes, lights and light scene (`edit_file`); choose which files play and in what order (`set_file_order`); delete files; plus a websocket API for a file manager UI
 - 🎭 **Perform action**: The device says a literal or AI-written line (optionally reacting to a camera snapshot) with eyes, lights and movement to match a mood, plus a ready-made blueprint
 - 💬 **Converse action**: Two or more devices hold an AI-written conversation, each in its own voice, with each line's mood shown by the device speaking it, plus a ready-made blueprint
 - 🎨 **Select entities**: Eye icon selection (18 options, Skelly only)
@@ -297,7 +299,7 @@ Open **Skelly** in the sidebar to manage the files stored on your devices. With 
 For each device the panel shows its connection status, free space and files, with each file's lights, movement and eye icon. From there you can:
 
 - ▶️ **Play** a file on the device, and stop it again
-- ✏️ **Edit** a file: which parts move, the eye icon, and each light's color, brightness, effect and color cycle. **Preview** plays the file with its saved settings.
+- ✏️ **Edit** a file: which parts move, the eye icon, each light's color, brightness, effect and color cycle, and its [light scene](#-light-scenes) (Custom, Halloween or Christmas) where the firmware has scenes. **Preview** plays the file with its saved settings.
 - ☑️ **Choose which files play, and in what order**: tick a file to add it to the play order, and drag the handle to move it
 - ➕ **Add a file** from your computer (**Upload**, administrators only), from Home Assistant's **Media library**, from a **URL**, or record it with any **Text to speech** engine. Uploaded files are kept in Media › My media › skelly_ultra, so you can send them again later.
 - 🗑️ **Delete** a file
@@ -347,6 +349,7 @@ The integration creates different entities depending on which device type you co
 - **Color cycle switches**: Torso Color Cycle, Head Color Cycle
 - **Eye icon select**: 18 eye icon options
 - **Eye icon image**: Preview of the currently active eye icon
+- **Light Scene select**: Custom / Halloween / Christmas, from firmware v68 (the v66 firmware, which advertises as "Animated Skelly", has no scenes)
 
 #### 12ft Skelly
 
@@ -357,6 +360,7 @@ The integration creates different entities depending on which device type you co
 - **Color cycle switch**: Torso Color Cycle
 - **Eye icon select**: 20 eye icon options (different order than the Ultra Skelly)
 - **Eye icon image**: Preview of the currently active eye icon
+- **Light Scene select**: Custom / Halloween / Christmas
 
 #### Lethal Lily
 
@@ -365,6 +369,7 @@ The integration creates different entities depending on which device type you co
 - **Effect mode select**: Lantern Effect Mode — Flickering / Pulsing / Chasing
 - **Effect speed number**: Lantern Effect Speed
 - **Color cycle switch**: Lantern Color Cycle
+- **Light Scene select**: Custom / Halloween / Christmas
 
 #### Ultra Santa
 
@@ -373,6 +378,7 @@ The integration creates different entities depending on which device type you co
 - **Effect mode select**: Lantern Effect Mode — Static / Sparkle / Pulsing
 - **Effect speed number**: Lantern Effect Speed
 - **Color cycle switch**: Lantern Color Cycle
+- **Light Scene select**: Custom / Halloween / Christmas
 - No eye icons: the eyes are a movement, not a display
 
 #### All devices
@@ -404,6 +410,15 @@ For example, if your Lethal Lily's BLE name is "Lethal Lily" with MAC address `A
 - `media_player.lethal_lily_aa_bb_cc_dd_ee_ff_live_mode_speaker`
 
 You can find your actual entity IDs in **Settings** → **Devices & Services** → **Skelly Ultra** → click on your device.
+
+### 🎃 Light Scenes
+
+Newer firmware has two light scene presets besides each light's own settings (Custom), as in the phone app: **Halloween** (first light orange, the others purple) and **Christmas** (first light red, the others green). A preset plays its own colors; brightness, effect and effect speed still apply.
+
+- Which devices: the 12ft Skelly, Lethal Lily, Ultra Santa and the Ultra Skelly from firmware v68. Home Assistant reads the firmware version on connect (it shows on the device page), and only adds the **Light Scene** select once it knows the device has scenes. The Ultra Skelly's v66 firmware has none.
+- **Light Scene select**: switches the live lights. A preset sends its colors to the lights; the colors they had in Custom are kept and come back when you pick **Custom** again (kept until Home Assistant restarts).
+- While a preset is on, a brightness, effect or effect speed change keeps the scene on, and a color or color cycle change is refused (set the scene to Custom first). The panel and the card's live controls gray those out.
+- Per file: the panel's **Edit** dialog, or `light_scene` in [`edit_file`](#edit-file-service).
 
 ### 💡 Keeping the Skelly's Light Settings in Sync
 
@@ -925,7 +940,7 @@ data:
 
 #### Edit File Service
 
-Change the movement, eye icon and lights a file uses while it plays. Give the file by `filename`, or by `file_index` and `cluster`. Anything you leave out keeps its current value, and only values that actually change are sent to the device.
+Change the movement, eye icon, lights and light scene a file uses while it plays. Give the file by `filename`, or by `file_index` and `cluster`. Anything you leave out keeps its current value, and only values that actually change are sent to the device.
 
 ```yaml
 service: skelly_ultra.edit_file
@@ -942,6 +957,7 @@ data:
     - channel: 1  # Head light
       brightness: 128
       color_cycle: true
+  light_scene: Halloween  # Custom, Halloween or Christmas (or 0-2)
 ```
 
 **Notes**:
@@ -949,6 +965,7 @@ data:
 - Movement parts depend on the device: Ultra Skelly has `all`, `head`, `arm`, `torso`; 12ft Skelly has `head`; Lethal Lily has `all`, `wrist`, `elbow`, `head`, `eyes`; Ultra Santa has `all`, `eyes`, `head`, `torso`, `arm`
 - Light channels: Ultra Skelly has 0 (torso) and 1 (head); 12ft Skelly, Lethal Lily and Ultra Santa have 0. Light mode names are Static, Strobe, Pulse (Lethal Lily: Flickering, Pulsing, Chasing; Ultra Santa: Static, Sparkle, Pulsing)
 - Eye icons aren't available on Lethal Lily or Ultra Santa
+- `light_scene` needs firmware with [light scenes](#-light-scenes). Halloween and Christmas play their own colors, so they replace the lights' colors and color cycle (with the scene's colors, as the phone app does); a new scene is sent together with all of the file's lights
 - The file list is refreshed before the edit (to find the file) and after it, if anything changed or a write failed partway
 - The device must be connected and not playing a file, since the file list can't be read during playback
 
@@ -1022,6 +1039,7 @@ files:
     eye_icon: 7  # null on Lethal Lily
     lights:  # as edit_file takes them; effect_speed 0 slowest to 10 fastest
       - {channel: 0, brightness: 255, effect_mode: 1, effect_speed: 10, rgb: [255, 0, 0], color_cycle: false}
+    light_scene: 0  # as edit_file takes it; null without light scenes
 transfer: {status: uploading, in_progress: true, progress: 42, filename: boo.mp3, error: null}
 device_profile:
   type: ultra_skelly
@@ -1035,6 +1053,9 @@ device_profile:
     - {value: 1, label: 1 Blue Eyeball, url: /skelly_ultra/images/skelly/eye_icon_1.png}
   max_effect_speed: 10
   max_filename_length: 33  # the longest filename the device takes, with .mp3
+  light_scenes:  # empty on firmware without light scenes
+    - {value: 0, label: Custom, lights: []}
+    - {value: 1, label: Halloween, lights: [{channel: 0, rgb: [253, 148, 42]}, {channel: 1, rgb: [118, 55, 253]}]}
 ```
 
 `transfer.status` is `idle`, `uploading`, `complete`, `cancelled` or `error`. The device only reports its free storage, not its total size. `movements` lists only the parts the device profile knows; `movement_bits` is the raw value.

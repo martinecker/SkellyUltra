@@ -17,7 +17,7 @@ from typing import Any
 import voluptuous as vol
 
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from .const import CAPABILITY_SET_ALL_LIGHTS
@@ -28,6 +28,7 @@ from .helpers import (
     movement_bits,
     ui_speed_to_device,
 )
+from .light_scenes import is_scene_preset, scene_colors, scene_number
 from .skelly_ultra_pkg import parser
 from .skelly_ultra_pkg.client import ConnectionLostError
 
@@ -37,6 +38,9 @@ _LOGGER = logging.getLogger(__name__)
 # device can drop when sent back-to-back (matches APPLY_ALL_COMMAND_DELAY_MS
 # in the web controller).
 FILE_SETTING_WRITE_DELAY = 0.04
+
+# Why a light scene can't be set
+NO_LIGHT_SCENES = "This device's firmware has no light scenes"
 
 # Light effect type the device uses for a steady light; effect speed has no
 # effect in it.
@@ -67,6 +71,8 @@ class LightingState:
 
     lights: dict[int, LightSettings]  # every channel's current settings
     scene: int
+    # Send all lights even without a light change, to set a new scene
+    scene_changed: bool = False
 
 
 @dataclass
@@ -76,6 +82,8 @@ class FileSettings:
     action: int | None = None
     eye_icon: int | None = None
     lights: dict[int, LightSettings] = field(default_factory=dict)
+    # LightScene number; only edit_file takes it (sent with all lights, F1)
+    light_scene: int | None = None
 
 
 def settings_from_file_info(
@@ -168,8 +176,8 @@ async def _async_apply(
     if settings.eye_icon is not None and profile.get("has_eye_image"):
         await paced(client.set_eye_icon(settings.eye_icon, cluster, filename))
 
-    if settings.lights and lighting is not None:
-        lights = _full_lighting(profile, lighting.lights, settings.lights)
+    if lighting is not None and (settings.lights or lighting.scene_changed):
+        lights = full_lighting(profile, lighting.lights, settings.lights)
         if lights is not None:
             await paced(client.set_all_lights(lights, cluster, lighting.scene))
             return
@@ -198,10 +206,19 @@ async def _async_apply(
             )
 
 
+def preset_colors(profile: dict, scene: int) -> dict[int, LightSettings]:
+    """Return a light scene preset's colors for the profile's channels, as
+    light changes: rgb, no color cycle. Empty for Custom."""
+    return {
+        channel: LightSettings(rgb=rgb, color_cycle=0)
+        for channel, rgb in scene_colors(profile, scene).items()
+    }
+
+
 LIGHT_ATTRS = ("effect_mode", "brightness", "rgb", "color_cycle", "effect_speed")
 
 
-def _full_lighting(
+def full_lighting(
     profile: dict,
     current: dict[int, LightSettings],
     changes: dict[int, LightSettings],
@@ -481,9 +498,12 @@ def settings_from_edit_request(profile: dict, data: dict[str, Any]) -> FileSetti
             raise HomeAssistantError("This device has no eye icons")
         settings.eye_icon = _int_in_range(eye_icon, 1, len(icons), "eye_icon")
 
+    if (light_scene := data.get("light_scene")) is not None:
+        settings.light_scene = scene_number(light_scene)
+
     lights = data.get("lights")
     if lights is None:
-        return settings
+        lights = []
     if isinstance(lights, dict):
         lights = [lights]
     if not isinstance(lights, list):
@@ -553,6 +573,14 @@ def settings_from_edit_request(profile: dict, data: dict[str, Any]) -> FileSetti
                     f"got {light['color_cycle']!r}"
                 ) from None
         settings.lights[channel] = entry
+
+    # A preset plays its own colors, and goes out with them (as the phone
+    # app sends it), whatever colors were asked for
+    if is_scene_preset(settings.light_scene):
+        for channel, color in preset_colors(profile, settings.light_scene).items():
+            entry = settings.lights.setdefault(channel, LightSettings())
+            entry.rgb = color.rgb
+            entry.color_cycle = color.color_cycle
 
     return settings
 
@@ -624,14 +652,43 @@ def find_file(
     return match
 
 
+def _set_file_light_scene(
+    profile: dict,
+    file_info: parser.FileInfoEvent,
+    lighting: LightingState | None,
+    changes: FileSettings,
+    scene: int,
+) -> None:
+    """Make lighting send scene with all of the file's lights, if it changes.
+
+    Raises HomeAssistantError if the file list didn't say the file's scene,
+    or the file's lights aren't all known (all of them go out with the
+    scene). The caller checks that the firmware has light scenes.
+    """
+    if lighting is None:
+        raise HomeAssistantError(
+            f"The device didn't report the light scene of '{file_info.name}'"
+        )
+    if scene == lighting.scene:
+        return
+    if full_lighting(profile, lighting.lights, changes.lights) is None:
+        raise HomeAssistantError(
+            f"The light settings of '{file_info.name}' aren't all known, so "
+            "its light scene can't be changed"
+        )
+    lighting.scene = scene
+    lighting.scene_changed = True
+
+
 async def async_edit_file(
     hass: HomeAssistant, adapter: Any, entry_id: str, data: dict[str, Any]
 ) -> int:
     """Change a file's movement, eye and light settings on the device.
 
     Settings left out of `data` keep their current values, and only values
-    that differ from the file's current ones are written. Returns the number
-    of writes sent.
+    that differ from the file's current ones are written. A new light scene
+    goes out with all of the file's lights at once. Returns the number of
+    writes sent.
     """
     filename = data.get("filename")
     file_index = data.get("file_index")
@@ -646,6 +703,8 @@ async def async_edit_file(
 
     # Validate before touching the device
     wanted = settings_from_edit_request(profile, data)
+    if wanted.light_scene is not None and not coordinator.supports_light_scenes():
+        raise ServiceValidationError(NO_LIGHT_SCENES)
 
     # Holding the lock keeps coordinator polling and other writes out while
     # the file is looked up and edited.
@@ -664,6 +723,11 @@ async def async_edit_file(
             speed = file_info.lights[channel].effect_speed
             light.effect_speed = 0 if speed >= 255 else speed
         changes = diff_file_settings(current, wanted)
+        lighting = file_lighting_state(coordinator, profile, file_info)
+        if wanted.light_scene is not None:
+            _set_file_light_scene(
+                profile, file_info, lighting, changes, wanted.light_scene
+            )
 
         try:
             writes = await async_apply_file_settings(
@@ -672,7 +736,7 @@ async def async_edit_file(
                 file_info.cluster,
                 file_info.name,
                 changes,
-                lighting=file_lighting_state(coordinator, profile, file_info),
+                lighting=lighting,
             )
         except Exception:
             # Some writes may have landed; show what the device has now

@@ -1158,6 +1158,76 @@ describe("panel", () => {
 			expect(messages).toContain("Saved hello.mp3");
 		});
 
+		it("saves a light scene with its colors, and Custom brings them back", async () => {
+			const { hass } = fakeHass(one);
+			const panel = await showPanel(hass);
+			await openEditor(panel);
+			const scene = ed(panel).querySelector(
+				"select.scene",
+			) as HTMLSelectElement;
+			const color = (channel: number) =>
+				ed(panel).querySelector(
+					`fieldset[data-channel="${channel}"] input.color`,
+				) as HTMLInputElement;
+			const cycle = (channel: number) =>
+				ed(panel).querySelector(
+					`fieldset[data-channel="${channel}"] input.cycle`,
+				) as HTMLInputElement;
+			expect(scene.value).toBe("0");
+			expect(color(0).disabled).toBe(false);
+
+			scene.value = "1";
+			scene.dispatchEvent(new Event("change"));
+			await flush(panel);
+			expect(color(0).disabled).toBe(true);
+			expect(color(0).value).toBe("#fd942a");
+			expect(color(1).value).toBe("#7637fd");
+			expect(cycle(1).disabled).toBe(true);
+			expect(cycle(1).checked).toBe(false);
+			expect(ed(panel).textContent).toContain("The scene plays its own colors");
+
+			scene.value = "0";
+			scene.dispatchEvent(new Event("change"));
+			await flush(panel);
+			expect(color(0).value).toBe("#ff0000");
+			expect(cycle(1).checked).toBe(true);
+			expect(edButton(panel, "button.save").disabled).toBe(true);
+
+			scene.value = "2";
+			scene.dispatchEvent(new Event("change"));
+			await flush(panel);
+			edButton(panel, "button.save").click();
+			await flush(panel);
+			expect(hass.callService).toHaveBeenLastCalledWith(
+				"skelly_ultra",
+				"edit_file",
+				{
+					device_id: DEVICE_ID,
+					filename: "hello.mp3",
+					lights: [
+						{ channel: 0, rgb: [150, 1, 0] },
+						{ channel: 1, rgb: [3, 100, 0], color_cycle: false },
+					],
+					light_scene: 2,
+				},
+				undefined,
+				false,
+				false,
+			);
+		});
+
+		it("has no light scene picker on firmware without scenes", async () => {
+			const payload = {
+				...idlePayload,
+				device_profile: { ...idlePayload.device_profile, light_scenes: [] },
+				files: idlePayload.files.map((f) => ({ ...f, light_scene: null })),
+			};
+			const { hass } = fakeHass(one, payload);
+			const panel = await showPanel(hass);
+			await openEditor(panel);
+			expect(ed(panel).querySelector("select.scene")).toBeNull();
+		});
+
 		it("shows a failed save in the dialog and keeps the changes", async () => {
 			const { hass } = fakeHass(one);
 			hass.callService.mockRejectedValueOnce({

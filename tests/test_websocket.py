@@ -124,6 +124,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
                 "color_cycle": True,
             },
         ],
+        "light_scene": 0,
     }
     assert files["laugh.mp3"]["enabled"] is False
 
@@ -155,6 +156,26 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
         "label": "1 Blue Eyeball",
         "url": versioned("skelly", "eye_icon_1.png"),
     }
+    # v68 has light scenes; the presets give each light their color
+    assert profile["light_scenes"] == [
+        {"value": 0, "label": "Custom", "lights": []},
+        {
+            "value": 1,
+            "label": "Halloween",
+            "lights": [
+                {"channel": 0, "rgb": [0xFD, 0x94, 0x2A]},
+                {"channel": 1, "rgb": [0x76, 0x37, 0xFD]},
+            ],
+        },
+        {
+            "value": 2,
+            "label": "Christmas",
+            "lights": [
+                {"channel": 0, "rgb": [0x96, 0x01, 0x00]},
+                {"channel": 1, "rgb": [0x03, 0x64, 0x00]},
+            ],
+        },
+    ]
 
 
 async def test_files_round_trip_through_edit_file(

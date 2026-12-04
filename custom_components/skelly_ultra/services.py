@@ -129,9 +129,11 @@ SERVICE_EDIT_FILE = vol.Schema(
             vol.Optional("eye_icon"): vol.Any(None, int, float, str),
             # Validated against the device profile in file_settings
             vol.Optional("lights"): vol.Any(None, dict, list),
+            # A scene name or number, checked in file_settings
+            vol.Optional("light_scene"): vol.Any(None, int, float, str),
         },
         cv.has_at_least_one_key("filename", "file_index"),
-        cv.has_at_least_one_key("movements", "eye_icon", "lights"),
+        cv.has_at_least_one_key("movements", "eye_icon", "lights", "light_scene"),
     )
 )
 

@@ -52,7 +52,42 @@
 			}
 		],
 		"max_effect_speed": 10,
-		"max_filename_length": 33
+		"max_filename_length": 33,
+		"light_scenes": [
+			{
+				"value": 0,
+				"label": "Custom",
+				"lights": []
+			},
+			{
+				"value": 1,
+				"label": "Halloween",
+				"lights": [
+					{
+						"channel": 0,
+						"rgb": [253, 148, 42]
+					},
+					{
+						"channel": 1,
+						"rgb": [118, 55, 253]
+					}
+				]
+			},
+			{
+				"value": 2,
+				"label": "Christmas",
+				"lights": [
+					{
+						"channel": 0,
+						"rgb": [150, 1, 0]
+					},
+					{
+						"channel": 1,
+						"rgb": [3, 100, 0]
+					}
+				]
+			}
+		]
 	},
 	"available": true,
 	"refreshing": false,
@@ -89,7 +124,8 @@
 					"rgb": [0, 0, 255],
 					"color_cycle": true
 				}
-			]
+			],
+			"light_scene": 0
 		},
 		{
 			"name": "laugh.mp3",
@@ -116,7 +152,8 @@
 					"rgb": [255, 0, 0],
 					"color_cycle": false
 				}
-			]
+			],
+			"light_scene": 0
 		}
 	],
 	"transfer": {
@@ -180,6 +217,7 @@
 			}
 		],
 		"trigger_movement_entity": "button.skelly_santa_trigger_movement",
+		"light_scene_entity": "select.skelly_santa_light_scene",
 		"lights": [
 			{
 				"channel": 0,

@@ -1,18 +1,22 @@
-"""Select platform for Skelly Ultra eye icon selection."""
+"""Select platform for Skelly Ultra: eye icon, light effects, light scene, bitrate."""
 
 from __future__ import annotations
 
 from functools import partial
 
 from homeassistant.components.select import SelectEntity
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 
 from .coordinator import SkellyCoordinator
 from .data import SkellyConfigEntry
 from .entity import SkellyCoordinatorEntity
-from .helpers import get_device_info, get_device_profile
+from .file_settings import NO_LIGHT_SCENES
+from .helpers import files_updated_signal, get_device_info, get_device_profile
+from .light_scenes import LIGHT_SCENE_OPTIONS, scene_option
+from .live_light_scene import live_light_command_in_scene, live_light_scene_change
 from .skelly_ultra_pkg.audio_processor import AudioProcessor
 
 # Bitrate options for MP3 encoding
@@ -53,6 +57,24 @@ async def async_setup_entry(
     entities.append(SkellyBitrateSelect(coordinator, entry.entry_id, device_info))
 
     async_add_entities(entities)
+
+    # The light scene select only exists on firmware with scenes, which is
+    # known once the device has connected (its firmware version), so it is
+    # added then, once
+    @callback
+    def add_light_scene_select() -> None:
+        nonlocal remove_listener
+        if remove_listener is None or not coordinator.supports_light_scenes():
+            return
+        remove_listener()
+        remove_listener = None
+        async_add_entities(
+            [SkellyLightSceneSelect(coordinator, entry.entry_id, device_info)]
+        )
+
+    remove_listener = coordinator.async_add_listener(add_light_scene_select)
+    entry.async_on_unload(lambda: remove_listener() if remove_listener else None)
+    add_light_scene_select()
 
 
 class SkellyEyeIconSelect(SkellyCoordinatorEntity, SelectEntity):
@@ -140,7 +162,11 @@ class SkellyEffectModeSelect(SkellyCoordinatorEntity, SelectEntity):
             raise ServiceValidationError(f"Unknown effect mode: {option}") from None
 
         await self._async_command(
-            self.coordinator.adapter.client.set_light_mode(
+            # In a light scene preset: all lights at once, keeping the scene
+            live_light_command_in_scene(
+                self.coordinator, self.channel, effect_mode=effect_mode
+            )
+            or self.coordinator.adapter.client.set_light_mode(
                 channel=self.channel, mode=effect_mode
             ),
             "Couldn't set the effect mode",
@@ -150,6 +176,56 @@ class SkellyEffectModeSelect(SkellyCoordinatorEntity, SelectEntity):
                 effect_mode=effect_mode,
             ),
         )
+
+
+class SkellyLightSceneSelect(SkellyCoordinatorEntity, SelectEntity):
+    """Select entity for the live light scene: Custom, Halloween or Christmas.
+
+    A preset plays its own colors (see live_light_scene); Custom shows each
+    light's own settings and brings back the colors from before the preset.
+    """
+
+    _attr_icon = "mdi:palette"
+    _attr_options = LIGHT_SCENE_OPTIONS
+
+    def __init__(
+        self,
+        coordinator: SkellyCoordinator,
+        entry_id: str,
+        device_info: DeviceInfo | None,
+    ) -> None:
+        """Initialize the light scene select."""
+        super().__init__(
+            coordinator, entry_id, device_info, "light_scene", "Light Scene"
+        )
+        self._entry_id = entry_id
+
+    async def async_added_to_hass(self) -> None:
+        """Let a file manager UI know the select is there now."""
+        await super().async_added_to_hass()
+        async_dispatcher_send(self.hass, files_updated_signal(self._entry_id))
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the scene the device reported, if it is one of the options."""
+        return scene_option(self.coordinator_data.get("light_scene"))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, int | None]:
+        """Return the scene's number: also one newer firmware has that isn't
+        an option (the state is unknown then)."""
+        return {"scene_number": self.coordinator_data.get("light_scene")}
+
+    async def async_select_option(self, option: str) -> None:
+        """Switch the live lights to the scene."""
+        if option not in self.options:
+            raise ServiceValidationError(f"Unknown light scene: {option}")
+        if not self.coordinator.supports_light_scenes():
+            raise ServiceValidationError(NO_LIGHT_SCENES)
+        command, update = live_light_scene_change(
+            self.coordinator, self.options.index(option)
+        )
+        await self._async_command(command, "Couldn't set the light scene", update)
 
 
 class SkellyBitrateSelect(SkellyCoordinatorEntity, SelectEntity):

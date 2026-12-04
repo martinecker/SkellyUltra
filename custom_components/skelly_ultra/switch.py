@@ -21,6 +21,7 @@ from .entity import (
     async_turn_on_live_mode,
 )
 from .helpers import get_device_info, get_device_profile
+from .live_light_scene import check_live_colors_settable
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -286,7 +287,11 @@ class SkellyColorCycleSwitch(SkellyCoordinatorEntity, SwitchEntity):
         return self.light_data(self.channel).get("color_cycle") == 1
 
     async def _set_color_cycle(self, enable: bool) -> None:
-        """Turn color cycling on or off, keeping the channel's color."""
+        """Turn color cycling on or off, keeping the channel's color.
+
+        Not while a light scene preset plays its own colors.
+        """
+        check_live_colors_settable(self.coordinator)
         r, g, b = self.light_data(self.channel).get("rgb") or (255, 255, 255)
         color_cycle = 1 if enable else 0
         await self._async_command(

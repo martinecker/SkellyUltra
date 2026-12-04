@@ -9,7 +9,15 @@ export interface FileDraft {
 	movements: string[];
 	eye_icon: number | null;
 	lights: LightSettings[];
+	// null: no light scenes (or the Skelly didn't say the file's)
+	light_scene: number | null;
 }
+
+// A light's color and color cycle, kept while a scene preset shows its own
+export type LightColors = Pick<
+	LightSettings,
+	"channel" | "rgb" | "color_cycle"
+>;
 
 // The movement part that moves everything at once
 export const ALL_PART = "all";
@@ -22,7 +30,55 @@ export function draftOf(file: FileEntry): FileDraft {
 			...light,
 			rgb: [...light.rgb] as [number, number, number],
 		})),
+		light_scene: file.light_scene ?? null,
 	};
+}
+
+// Whether a light scene is a preset (every one but Custom, 0), which plays
+// its own colors: the Skelly ignores the lights' colors and color cycle then
+export const isScenePreset = (scene: number | null): boolean =>
+	scene !== null && scene !== 0;
+
+// The draft in light scene `scene`, as in the web controller and the phone
+// app: a preset shows (and is saved with) its own colors and no color cycle;
+// the colors from before are kept and Custom brings them back. `kept` is
+// what an earlier call returned (null at first).
+export function withLightScene(
+	profile: DeviceProfile,
+	draft: FileDraft,
+	scene: number,
+	kept: LightColors[] | null,
+): { draft: FileDraft; kept: LightColors[] | null } {
+	const colorsOf = (lights: LightSettings[]): LightColors[] =>
+		lights.map(({ channel, rgb, color_cycle }) => ({
+			channel,
+			rgb: [...rgb] as [number, number, number],
+			color_cycle,
+		}));
+	let colors: LightColors[] | null;
+	if (isScenePreset(scene)) {
+		// Keep the lights' colors unless they show a preset's already (from
+		// one preset to another) and the custom ones are kept
+		if (!isScenePreset(draft.light_scene) || kept === null) {
+			kept = colorsOf(draft.lights);
+		}
+		const info = profile.light_scenes.find((s) => s.value === scene);
+		colors = (info?.lights ?? []).map(({ channel, rgb }) => ({
+			channel,
+			rgb: [...rgb] as [number, number, number],
+			color_cycle: false,
+		}));
+	} else {
+		colors = kept;
+		kept = null;
+	}
+	const lights = draft.lights.map((light) => {
+		const color = colors?.find((c) => c.channel === light.channel);
+		return color
+			? { ...light, rgb: color.rgb, color_cycle: color.color_cycle }
+			: light;
+	});
+	return { draft: { ...draft, lights, light_scene: scene }, kept };
 }
 
 // Turns a movement part on or off. "All" and the single parts exclude each
@@ -91,6 +147,12 @@ export function fileChanges(
 	}
 	if (lights.length) {
 		changes.lights = lights;
+	}
+	if (
+		draft.light_scene !== null &&
+		draft.light_scene !== original.light_scene
+	) {
+		changes.light_scene = draft.light_scene;
 	}
 	return changes;
 }

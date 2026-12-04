@@ -5,10 +5,12 @@ import {
 	fileChanges,
 	hasChanges,
 	hexToRgb,
+	isScenePreset,
 	modeHasSpeed,
 	rgbToHex,
 	sameSettings,
 	toggleMovement,
+	withLightScene,
 } from "../src/api/edit";
 import type { DeviceProfile, FileEntry, FilesPayload } from "../src/api/types";
 import fixture from "./fixtures/files-payload.json";
@@ -103,5 +105,63 @@ describe("helpers", () => {
 		expect(clampInt(-1, 0, 255, 5)).toBe(0);
 		expect(clampInt(Number.NaN, 0, 255, 5)).toBe(5);
 		expect(clampInt(12.6, 0, 255, 5)).toBe(13);
+	});
+});
+
+describe("light scenes", () => {
+	const ORANGE = [253, 148, 42];
+	const PURPLE = [118, 55, 253];
+
+	it("know the presets", () => {
+		expect(isScenePreset(null)).toBe(false);
+		expect(isScenePreset(0)).toBe(false);
+		expect(isScenePreset(1)).toBe(true);
+		expect(isScenePreset(7)).toBe(true);
+	});
+
+	it("show a preset's colors and bring the custom ones back", () => {
+		const start = draftOf(file);
+		const halloween = withLightScene(ultra, start, 1, null);
+		expect(halloween.draft.light_scene).toBe(1);
+		expect(halloween.draft.lights.map((l) => l.rgb)).toEqual([ORANGE, PURPLE]);
+		expect(halloween.draft.lights.map((l) => l.color_cycle)).toEqual([
+			false,
+			false,
+		]);
+		// Brightness and effects stay
+		expect(halloween.draft.lights[1].effect_mode).toBe(3);
+
+		// To another preset: the custom colors stay kept
+		const christmas = withLightScene(ultra, halloween.draft, 2, halloween.kept);
+		expect(christmas.draft.lights[0].rgb).toEqual([150, 1, 0]);
+
+		const custom = withLightScene(ultra, christmas.draft, 0, christmas.kept);
+		expect(custom.kept).toBeNull();
+		expect(custom.draft.lights).toEqual(start.lights);
+		expect(custom.draft.light_scene).toBe(0);
+	});
+
+	it("keep a file's colors when it is already in a preset", () => {
+		const inHalloween = { ...file, light_scene: 1 };
+		const christmas = withLightScene(ultra, draftOf(inHalloween), 2, null);
+		const custom = withLightScene(ultra, christmas.draft, 0, christmas.kept);
+		expect(custom.draft.lights).toEqual(draftOf(inHalloween).lights);
+	});
+
+	it("send the new scene with the preset's colors", () => {
+		const { draft } = withLightScene(ultra, draftOf(file), 1, null);
+		expect(fileChanges(draftOf(file), draft)).toEqual({
+			light_scene: 1,
+			lights: [
+				{ channel: 0, rgb: ORANGE },
+				{ channel: 1, rgb: PURPLE, color_cycle: false },
+			],
+		});
+	});
+
+	it("leave the scene out when the Skelly didn't say it", () => {
+		const unknown = { ...file, light_scene: null };
+		expect(draftOf(unknown).light_scene).toBeNull();
+		expect(fileChanges(draftOf(unknown), draftOf(unknown))).toEqual({});
 	});
 });

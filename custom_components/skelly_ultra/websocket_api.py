@@ -39,6 +39,7 @@ from .helpers import (
     movement_parts,
     resolve_skelly,
 )
+from .light_scenes import LIGHT_SCENE_OPTIONS, scene_colors
 from .select import BITRATE_OPTIONS
 from .sensor import idle_transfer_state
 from .skelly_ultra_pkg.audio_processor import AudioProcessor
@@ -189,14 +190,34 @@ def _image_versions() -> dict[str, str]:
     }
 
 
+def _light_scenes_payload(profile: dict) -> list[dict[str, Any]]:
+    """Return the light scenes: value (as edit_file takes it), label and
+    the color each of the profile's lights has in it (none for Custom)."""
+    return [
+        {
+            "value": value,
+            "label": label,
+            "lights": [
+                {"channel": channel, "rgb": list(rgb)}
+                for channel, rgb in scene_colors(profile, value).items()
+            ],
+        }
+        for value, label in enumerate(LIGHT_SCENE_OPTIONS)
+    ]
+
+
 def _profile_payload(
-    entry: ConfigEntry, profile: dict, versions: dict[str, str] | None = None
+    entry: ConfigEntry,
+    profile: dict,
+    versions: dict[str, str] | None = None,
+    light_scenes: bool = False,
 ) -> dict[str, Any]:
     """Return the profile metadata a UI needs to show and edit files.
 
     Image URLs carry versions[path] (a hash of the file) as ?v=, so a
     browser fetches an image again when a new release changes it: the
-    images are served with long cache headers.
+    images are served with long cache headers. light_scenes: whether the
+    firmware has light scenes (else the list of scenes is empty).
     """
     folder = profile["image_folder"]
 
@@ -234,11 +255,19 @@ def _profile_payload(
         "eye_icons": eye_icons,
         "max_effect_speed": MAX_UI_EFFECT_SPEED,
         "max_filename_length": MAX_FILENAME_LENGTH,
+        # Empty on firmware without light scenes (or before it is known)
+        "light_scenes": _light_scenes_payload(profile) if light_scenes else [],
     }
 
 
-def _file_payload(profile: dict, file_info: Any, enabled: bool) -> dict[str, Any]:
-    """Return one file's entry, in the units edit_file takes."""
+def _file_payload(
+    profile: dict, file_info: Any, enabled: bool, light_scenes: bool = False
+) -> dict[str, Any]:
+    """Return one file's entry, in the units edit_file takes.
+
+    light_scenes: whether the firmware has light scenes; the file's scene is
+    None without them, or if the file list didn't say it.
+    """
     lights = []
     for light_def in profile["lights"]:
         channel = light_def["channel"]
@@ -264,6 +293,11 @@ def _file_payload(profile: dict, file_info: Any, enabled: bool) -> dict[str, Any
         "movement_bits": file_info.action,
         "eye_icon": file_info.eye_icon if profile.get("has_eye_image") else None,
         "lights": lights,
+        "light_scene": (
+            int(file_info.scene)
+            if light_scenes and getattr(file_info, "scene", None) is not None
+            else None
+        ),
     }
 
 
@@ -368,6 +402,9 @@ def _live_controls(
         "trigger_movement_entity": _entity_id(
             hass, "button", f"{entry_id}_trigger_movement"
         ),
+        # Added once the firmware is known to have light scenes; it stays
+        # registered after that, so a UI also checks profile light_scenes
+        "light_scene_entity": _entity_id(hass, "select", f"{entry_id}_light_scene"),
         "lights": [
             {
                 "channel": light["channel"],
@@ -408,13 +445,14 @@ def build_files_payload(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, An
     enabled = set(file_order)
     transfer_sensor = skelly.transfer_sensor
     device = _entry_device(hass, entry)
+    light_scenes = coordinator.supports_light_scenes()
     return {
         "entry_id": entry.entry_id,
         "device_id": device.id if device else None,
         "name": _device_name(entry, device),
         "unloaded": False,
         "device_profile": _profile_payload(
-            entry, profile, hass.data.get(_IMAGE_VERSIONS_KEY)
+            entry, profile, hass.data.get(_IMAGE_VERSIONS_KEY), light_scenes
         ),
         "available": coordinator.last_update_success,
         # The file list is being read from the device, so it may be outdated
@@ -429,7 +467,7 @@ def build_files_payload(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, An
         },
         "file_order": file_order,
         "files": [
-            _file_payload(profile, f, f.file_index in enabled)
+            _file_payload(profile, f, f.file_index in enabled, light_scenes)
             for f in coordinator.file_list
         ],
         "transfer": (

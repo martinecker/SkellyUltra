@@ -20,6 +20,7 @@ from .helpers import (
     get_device_profile,
     ui_speed_to_device,
 )
+from .live_light_scene import live_light_command_in_scene
 from .skelly_ultra_pkg.file_transfer import FileTransferManager
 
 
@@ -141,7 +142,11 @@ class SkellyEffectSpeedNumber(SkellyCoordinatorEntity, NumberEntity):
         """Set the effect speed on the device (UI 0 = slow = device 10)."""
         device_speed = ui_speed_to_device(int(value))
         await self._async_command(
-            self.coordinator.adapter.client.set_light_speed(
+            # In a light scene preset: all lights at once, keeping the scene
+            live_light_command_in_scene(
+                self.coordinator, self.channel, effect_speed=device_speed
+            )
+            or self.coordinator.adapter.client.set_light_speed(
                 channel=self.channel, speed=device_speed
             ),
             "Couldn't set the effect speed",

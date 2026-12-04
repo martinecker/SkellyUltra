@@ -24,6 +24,7 @@ export interface FileChanges {
 	movements?: string[];
 	eye_icon?: number;
 	lights?: (Partial<LightSettings> & { channel: number })[];
+	light_scene?: number;
 }
 
 export interface TtsRequest {

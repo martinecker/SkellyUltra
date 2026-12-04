@@ -13,6 +13,7 @@ from .coordinator import SkellyCoordinator
 from .data import SkellyConfigEntry
 from .entity import SkellyCoordinatorEntity, async_run_command
 from .helpers import get_device_info, get_device_profile
+from .live_light_scene import check_live_colors_settable, live_light_command_in_scene
 
 
 async def async_setup_entry(
@@ -83,7 +84,9 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
         """Turn the light on or set color/brightness.
 
         Without a brightness, the last known one is used, or full brightness
-        if the light was off, so the light turns on.
+        if the light was off, so the light turns on. While a light scene
+        preset is on, the brightness goes out with all lights and the scene,
+        and a color is refused: the preset plays its own colors.
         """
         client = self.coordinator.adapter.client
         brightness = kwargs.get("brightness")
@@ -91,6 +94,8 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
             brightness = self.brightness or 255
         brightness = int(brightness)
         changes: dict = {}
+        if kwargs.get("rgb_color") is not None:
+            check_live_colors_settable(self.coordinator)
 
         async def send() -> None:
             if (rgb := kwargs.get("rgb_color")) is not None:
@@ -103,7 +108,10 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
                 )
                 changes["rgb"] = (r, g, b)
             await async_run_command(
-                client.set_light_brightness(self._channel, brightness),
+                live_light_command_in_scene(
+                    self.coordinator, self._channel, brightness=brightness
+                )
+                or client.set_light_brightness(self._channel, brightness),
                 "Couldn't set the light brightness",
             )
             changes["brightness"] = brightness
@@ -121,7 +129,8 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
     async def async_turn_off(self, **kwargs) -> None:
         """Turn the light off by setting brightness to 0."""
         await self._async_command(
-            self.coordinator.adapter.client.set_light_brightness(self._channel, 0),
+            live_light_command_in_scene(self.coordinator, self._channel, brightness=0)
+            or self.coordinator.adapter.client.set_light_brightness(self._channel, 0),
             "Couldn't turn the light off",
             partial(self.coordinator.async_update_light, self._channel, brightness=0),
         )

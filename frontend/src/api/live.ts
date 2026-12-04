@@ -70,6 +70,21 @@ export function lightModeOf(
 	return profile.light_modes.indexOf(entity?.state ?? "") + 1;
 }
 
+// The light scene a light scene select shows (DeviceProfile.light_scenes'
+// value), or null if unknown. A scene newer firmware has that isn't an
+// option comes as the select's scene_number (its state is unknown then).
+export function lightSceneOf(
+	profile: DeviceProfile,
+	entity: HassEntity | undefined,
+): number | null {
+	const known = profile.light_scenes.find((s) => s.label === entity?.state);
+	if (known) {
+		return known.value;
+	}
+	const number = entity?.attributes.scene_number;
+	return typeof number === "number" && Number.isInteger(number) ? number : null;
+}
+
 // A number entity's value, or undefined
 export function numberOf(entity: HassEntity | undefined): number | undefined {
 	const value = Number.parseFloat(entity?.state ?? "");

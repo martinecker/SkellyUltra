@@ -2,7 +2,7 @@ import { css, html, LitElement, nothing, type PropertyValues } from "lit";
 import { property } from "lit/decorators.js";
 import { live } from "lit/directives/live.js";
 import { errorMessage } from "../api/actions";
-import { hexToRgb, modeHasSpeed, rgbToHex } from "../api/edit";
+import { hexToRgb, isScenePreset, modeHasSpeed, rgbToHex } from "../api/edit";
 import {
 	brightnessOf,
 	callLive,
@@ -12,6 +12,7 @@ import {
 	type LiveCall,
 	lightCall,
 	lightModeOf,
+	lightSceneOf,
 	numberCall,
 	numberOf,
 	pressCall,
@@ -49,7 +50,7 @@ interface Pending {
 const DEFAULT_RGB: [number, number, number] = [255, 255, 255];
 
 // Changes a Skelly right now through its entities: eye icon, movement,
-// lights and volume, as far as the Skelly has them. A collapsible section:
+// lights, light scene and volume, as far as the Skelly has them. A collapsible section:
 // the header opens and closes it (sk-live-open); the panel or card keeps
 // `open`. Only controls whose entity HA has (it isn't disabled) are shown.
 export class SkLiveControls extends LitElement {
@@ -452,21 +453,92 @@ export class SkLiveControls extends LitElement {
 		controls: LiveControls,
 		disabled: boolean,
 	) {
+		const sceneId = controls.light_scene_entity;
+		const sceneState = stateOf(this.hass, sceneId);
+		// The scene the select shows, or the one just picked; null if the
+		// Skelly hasn't said (or its firmware has no light scenes)
+		const scene =
+			sceneId && sceneState && profile.light_scenes.length
+				? (this._shown(sceneId, "scene", lightSceneOf(profile, sceneState)) as
+						| number
+						| null)
+				: null;
+		// A scene preset plays its own colors
+		const sceneColors = isScenePreset(scene);
 		const lights = profile.lights.flatMap((info) => {
 			const light = controls.lights.find((l) => l.channel === info.channel);
 			return light &&
 				(stateOf(this.hass, light.light_entity) ||
 					stateOf(this.hass, light.effect_mode_entity) ||
 					stateOf(this.hass, light.color_cycle_entity))
-				? [this._renderLight(profile, info.label, light, disabled)]
+				? [this._renderLight(profile, info.label, light, disabled, sceneColors)]
 				: [];
 		});
 		return lights.length
 			? html`<div class="lights-part">
 					<h4>${strings.liveLights}</h4>
+					${
+						sceneId && sceneState && scene !== null
+							? this._renderScene(profile, sceneId, scene, disabled)
+							: nothing
+					}
 					<div class="lights">${lights}</div>
 				</div>`
 			: nothing;
+	}
+
+	private _renderScene(
+		profile: DeviceProfile,
+		entityId: string,
+		scene: number,
+		disabled: boolean,
+	) {
+		return html`<div class="row scene-row">
+				<label>
+					${strings.lightScene}
+					<select
+						class="scene"
+						?disabled=${disabled}
+						.value=${live(String(scene))}
+						@change=${(ev: Event) => {
+							const value = Number((ev.target as HTMLSelectElement).value);
+							const option = profile.light_scenes.find(
+								(s) => s.value === value,
+							)?.label;
+							if (option) {
+								this._send(
+									entityId,
+									"scene",
+									value,
+									selectCall(entityId, option),
+								);
+							}
+						}}
+					>
+						${
+							// A scene newer firmware has that this doesn't know
+							profile.light_scenes.some((s) => s.value === scene)
+								? nothing
+								: html`<option value=${scene} selected>
+										${strings.sceneUnknown(scene)}
+									</option>`
+						}
+						${profile.light_scenes.map(
+							(s) => html`<option
+								value=${s.value}
+								?selected=${s.value === scene}
+							>
+								${s.label}
+							</option>`,
+						)}
+					</select>
+				</label>
+			</div>
+			${
+				isScenePreset(scene)
+					? html`<p class="reason scene-hint">${strings.sceneColorsHint}</p>`
+					: nothing
+			}`;
 	}
 
 	private _renderLight(
@@ -474,6 +546,8 @@ export class SkLiveControls extends LitElement {
 		label: string,
 		light: LiveLight,
 		disabled: boolean,
+		// A light scene preset plays its own colors
+		sceneColors: boolean,
 	) {
 		const id = `live-light-${light.channel}`;
 		const lightId = light.light_entity;
@@ -492,7 +566,13 @@ export class SkLiveControls extends LitElement {
 			<legend>${label}</legend>
 			${
 				lightId && lightState
-					? this._renderLightColor(id, lightId, lightState, disabled)
+					? this._renderLightColor(
+							id,
+							lightId,
+							lightState,
+							disabled,
+							sceneColors,
+						)
 					: nothing
 			}
 			<div class="row">
@@ -543,7 +623,8 @@ export class SkLiveControls extends LitElement {
 								<input
 									type="checkbox"
 									class="cycle"
-									?disabled=${disabled || !usable(cycleState)}
+									title=${sceneColors ? strings.sceneColorsTitle : nothing}
+									?disabled=${disabled || !usable(cycleState) || sceneColors}
 									.checked=${live(this._shown(cycleId, "on", isOn(cycleState)) as boolean)}
 									@change=${(ev: Event) => {
 										const on = (ev.target as HTMLInputElement).checked;
@@ -589,6 +670,7 @@ export class SkLiveControls extends LitElement {
 		lightId: string,
 		lightState: HassEntity,
 		disabled: boolean,
+		sceneColors: boolean,
 	) {
 		const off = disabled || !usable(lightState);
 		const brightness = this._shown(
@@ -627,8 +709,14 @@ export class SkLiveControls extends LitElement {
 				class="color"
 				type="color"
 				aria-label=${brightness > 0 ? strings.editColor : strings.liveColorOff}
-				title=${brightness > 0 ? strings.editColor : strings.liveColorOff}
-				?disabled=${off}
+				title=${
+					sceneColors
+						? strings.sceneColorsTitle
+						: brightness > 0
+							? strings.editColor
+							: strings.liveColorOff
+				}
+				?disabled=${off || sceneColors}
 				.value=${live(rgbToHex(rgb))}
 				@change=${(ev: Event) => {
 					const picked = hexToRgb((ev.target as HTMLInputElement).value);

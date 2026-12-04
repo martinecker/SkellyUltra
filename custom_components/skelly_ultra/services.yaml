@@ -186,7 +186,7 @@ delete_file:
 
 edit_file:
   name: Edit file
-  description: Change the movement, eye icon and lights a file on the Skelly device uses while it plays. The file is given by filename, or by file_index and cluster. Settings you leave out keep their current values, and only values that change are sent to the device.
+  description: Change the movement, eye icon, lights and light scene a file on the Skelly device uses while it plays. The file is given by filename, or by file_index and cluster. Settings you leave out keep their current values, and only values that change are sent to the device.
   fields:
     device_id:
       name: Device id
@@ -255,6 +255,19 @@ edit_file:
       example: '[{"channel": 0, "rgb": [255, 0, 0], "effect_mode": "Pulse", "effect_speed": 8}]'
       selector:
         object:
+    light_scene:
+      name: Light scene
+      description: >-
+        The file's light scene: Custom (each light's own color), Halloween or Christmas. Halloween and Christmas play their own colors
+        (Halloween orange and purple, Christmas red and green), so they replace the lights' colors and color cycle; brightness, effect and speed still apply.
+        Only on firmware with light scenes (12ft Skelly, Lethal Lily, Ultra Skelly from v68, Ultra Santa).
+      example: "Halloween"
+      selector:
+        select:
+          options:
+            - Custom
+            - Halloween
+            - Christmas
 
 set_file_order:
   name: Set file order

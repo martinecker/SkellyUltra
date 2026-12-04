@@ -113,6 +113,12 @@ export const strings = {
 	editEffect: "Effect",
 	editSpeed: "Effect speed",
 	editColorCycle: "Color cycle",
+	// Light scenes (Custom, Halloween, Christmas), on firmware that has them
+	lightScene: "Light scene",
+	sceneColorsTitle: "The light scene plays its own colors",
+	sceneColorsHint:
+		"The scene plays its own colors. Brightness, effect and speed still apply.",
+	sceneUnknown: (value: number) => `Scene ${value}`,
 	editPreview: "Preview",
 	editPreviewTitle: "Play the file with its saved settings",
 	editNothing: "Nothing changed yet",

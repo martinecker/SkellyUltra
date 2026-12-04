@@ -10,10 +10,13 @@ import {
 	fileChanges,
 	hasChanges,
 	hexToRgb,
+	isScenePreset,
+	type LightColors,
 	modeHasSpeed,
 	rgbToHex,
 	sameSettings,
 	toggleMovement,
+	withLightScene,
 } from "../api/edit";
 import type { DeviceProfile, FileEntry, LightSettings } from "../api/types";
 import { strings } from "../strings";
@@ -25,7 +28,8 @@ export type SaveHandler = (
 	changes: FileChanges,
 ) => Promise<void>;
 
-// Edits a file's movement, eye icon and lights, in a native modal <dialog>.
+// Edits a file's movement, eye icon, lights and light scene, in a native
+// modal <dialog>.
 // open() starts editing a copy of the file. The panel keeps `file` set to the
 // file's current entry (null once it's gone), so the dialog can say when it
 // changed on the device meanwhile. Save calls `save` with only the changed
@@ -47,6 +51,8 @@ export class SkEditDialog extends LitElement {
 	@state() private _draft?: FileDraft;
 	@state() private _saving = false;
 	@state() private _error?: string;
+	// The lights' colors from before a light scene preset, which Custom brings back
+	private _keptColors: LightColors[] | null = null;
 
 	@query("dialog") private _dialog?: HTMLDialogElement;
 
@@ -318,6 +324,7 @@ export class SkEditDialog extends LitElement {
 		this._editing = file;
 		this._base = draftOf(file);
 		this._draft = draftOf(file);
+		this._keptColors = null;
 		this._saving = false;
 		this._error = undefined;
 		await this.updateComplete;
@@ -412,10 +419,22 @@ export class SkEditDialog extends LitElement {
 				}
 				${this._renderMovements(profile, draft)}
 				${profile.eye_icons.length ? this._renderEyes(profile, draft) : nothing}
+				${
+					profile.light_scenes.length && draft.light_scene !== null
+						? this._renderScene(profile, draft.light_scene)
+						: nothing
+				}
 				${profile.lights.map((channel) => {
 					const light = draft.lights.find((l) => l.channel === channel.channel);
 					return light
-						? this._renderLight(profile, channel.label, light)
+						? this._renderLight(
+								profile,
+								channel.label,
+								light,
+								// Only on firmware with scenes, as the picker
+								profile.light_scenes.length > 0 &&
+									isScenePreset(draft.light_scene),
+							)
 						: nothing;
 				})}
 				${
@@ -501,10 +520,47 @@ export class SkEditDialog extends LitElement {
 		`;
 	}
 
+	private _renderScene(profile: DeviceProfile, scene: number) {
+		const known = profile.light_scenes.some((s) => s.value === scene);
+		return html`
+			<h3><label for="light-scene">${strings.lightScene}</label></h3>
+			<div class="inline">
+				<select
+					id="light-scene"
+					class="scene"
+					.value=${live(String(scene))}
+					@change=${(ev: Event) =>
+						this._setScene(Number((ev.target as HTMLSelectElement).value))}
+				>
+					${
+						// A scene newer firmware has that this doesn't know
+						known
+							? nothing
+							: html`<option value=${scene} selected>
+									${strings.sceneUnknown(scene)}
+								</option>`
+					}
+					${profile.light_scenes.map(
+						(s) => html`<option value=${s.value} ?selected=${s.value === scene}>
+							${s.label}
+						</option>`,
+					)}
+				</select>
+				${
+					isScenePreset(scene)
+						? html`<span class="secondary scene-hint">${strings.sceneColorsHint}</span>`
+						: nothing
+				}
+			</div>
+		`;
+	}
+
 	private _renderLight(
 		profile: DeviceProfile,
 		label: string,
 		light: LightSettings,
+		// A light scene preset plays its own colors
+		sceneColors: boolean,
 	) {
 		const id = `light-${light.channel}`;
 		const set = (changes: Partial<LightSettings>) =>
@@ -517,6 +573,7 @@ export class SkEditDialog extends LitElement {
 				fallback,
 			);
 		const maxSpeed = profile.max_effect_speed;
+		const colorTitle = sceneColors ? strings.sceneColorsTitle : "";
 		return html`
 			<fieldset class="light" data-channel=${light.channel}>
 				<legend>${label}</legend>
@@ -552,6 +609,8 @@ export class SkEditDialog extends LitElement {
 							id="${id}-color"
 							class="color"
 							type="color"
+							?disabled=${sceneColors}
+							title=${colorTitle}
 							.value=${live(rgbToHex(light.rgb))}
 							@input=${(ev: Event) => {
 								const rgb = hexToRgb((ev.target as HTMLInputElement).value);
@@ -568,6 +627,8 @@ export class SkEditDialog extends LitElement {
 									class="rgb-${name.toLowerCase()}"
 									min="0"
 									max="255"
+									?disabled=${sceneColors}
+									title=${colorTitle}
 									.value=${live(String(light.rgb[i]))}
 									@change=${(ev: Event) => {
 										const rgb = [...light.rgb] as [number, number, number];
@@ -654,6 +715,8 @@ export class SkEditDialog extends LitElement {
 						<input
 							type="checkbox"
 							class="cycle"
+							?disabled=${sceneColors}
+							title=${colorTitle}
 							.checked=${light.color_cycle}
 							@change=${(ev: Event) =>
 								set({ color_cycle: (ev.target as HTMLInputElement).checked })}
@@ -669,6 +732,19 @@ export class SkEditDialog extends LitElement {
 		if (this._draft) {
 			this._draft = { ...this._draft, ...changes };
 			this._error = undefined;
+		}
+	}
+
+	private _setScene(scene: number) {
+		if (this._draft && this.profile) {
+			const { draft, kept } = withLightScene(
+				this.profile,
+				this._draft,
+				scene,
+				this._keptColors,
+			);
+			this._keptColors = kept;
+			this._update(draft);
 		}
 	}
 
@@ -696,6 +772,7 @@ export class SkEditDialog extends LitElement {
 			this._editing = this.file;
 			this._base = draftOf(this.file);
 			this._draft = draftOf(this.file);
+			this._keptColors = null;
 			this._error = undefined;
 		}
 	}
