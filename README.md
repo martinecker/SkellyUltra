@@ -209,14 +209,20 @@ If you want to change connection modes:
 
 ### Step 1: Install the Integration Files
 
-Copy the integration files to your Home Assistant configuration directory:
+<!-- ha-marketplace:exclude-start -->
+Open this repository in the Home Assistant Marketplace (Home Assistant 2026.11 or later) or in HACS (older versions), then select **Download** and restart Home Assistant:
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=martinecker&repository=SkellyUltra&category=integration)
+
+If the link does not work for you, add https://github.com/martinecker/SkellyUltra as a custom repository of type **Integration** in the Marketplace or HACS.
+
+To install manually instead, copy the integration files to your Home Assistant configuration directory:
 
 ```bash
 # Copy to custom_components folder
-cp -r skelly_ultra <config_directory>/custom_components/
+cp -r custom_components/skelly_ultra <config_directory>/custom_components/
 ```
-
-Or use HACS and add https://github.com/martinecker/SkellyUltra as a custom repository, or manually download and extract to `<config>/custom_components/skelly_ultra/`.
+<!-- ha-marketplace:exclude-end -->
 
 ### Step 2: Set Up the REST Server
 
@@ -228,7 +234,11 @@ If you want to use the live mode audio feature, set up and start the Skelly Ultr
 
 1. **Restart Home Assistant** to load the custom component
 
-2. **Add the integration**:
+2. **Add the integration**, either with this button:
+
+   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=skelly_ultra)
+
+   or by hand:
    - Go to **Settings** → **Devices & Services**
    - Click **"+ Add Integration"**
    - Search for **"Skelly Ultra"**

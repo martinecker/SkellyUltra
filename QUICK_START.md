@@ -15,6 +15,12 @@ This gets you basic control: lights, switches, sensors, and playing files stored
 
 ### Step 1: Install via HACS
 
+The quickest way is this button, which opens the repository in the Marketplace (Home Assistant 2026.11 or later) or in HACS (older versions). Click **Download** there, then **restart Home Assistant**:
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=martinecker&repository=SkellyUltra&category=integration)
+
+Or add it by hand:
+
 1. Open **HACS** in your Home Assistant sidebar
 2. Click the **3 dots menu** (⋮) in the top right corner
 3. Select **Custom repositories**
