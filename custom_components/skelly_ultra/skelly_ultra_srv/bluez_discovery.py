@@ -32,6 +32,7 @@ class DiscoveryTimeoutError(TimeoutError, RuntimeError):
     response.
     """
 
+
 _pending: set[asyncio.Task] = set()
 
 

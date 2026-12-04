@@ -520,6 +520,8 @@ class Pairing:
                 target_adapter,
             )
         except RuntimeError:
+            # Already an error for the caller; DiscoveryTimeoutError is also a
+            # TimeoutError (an OSError), which the next clause would wrap
             raise
         except (DBusError, OSError, TimeoutError) as exc:
             _LOGGER.exception("D-Bus pairing failed")

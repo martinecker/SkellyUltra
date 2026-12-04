@@ -20,3 +20,15 @@ dependencies = [
 # only installs the dependencies
 [tool.setuptools]
 py-modules = []
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "SIM", "RUF", "BLE"]
+# Line length is the formatter's job; it leaves long strings as they are
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# dbus_fast reads D-Bus types ("o", "s", "u") from method annotations
+"pairing.py" = ["F821", "UP037"]

@@ -56,6 +56,11 @@ class FakeBtManager:
     async def resume_background_scanner(self) -> None:
         return None
 
+    def get_devices_by_name(self, name):
+        if name == "Twin":
+            return [SKELLY, SKELLY]
+        return [SKELLY] if name == SKELLY.name else []
+
     def get_device_by_name(self, name):
         return SKELLY if name == SKELLY.name else None
 
@@ -215,6 +220,29 @@ async def test_an_unknown_device_name_is_a_404(client, srv, path) -> None:
     }
     assert srv.bt_manager.disconnected == []
     assert srv.audio_player.stopped == []
+
+
+@pytest.mark.parametrize(
+    "path", ["/classic/play_filename", "/classic/stop", "/classic/disconnect"]
+)
+async def test_a_name_several_devices_have_is_a_409(client, srv, path) -> None:
+    body = {"file_path": "/tmp/a.wav", "device_name": "Twin"}
+    response = await client.post(path, json=body)
+    assert response.status == 409
+    assert await response.json() == {
+        "success": False,
+        "error": "Several connected devices are named 'Twin', use the MAC",
+    }
+    assert srv.bt_manager.disconnected == []
+    assert srv.audio_player.stopped == []
+
+
+async def test_a_mac_lookup_by_a_name_several_devices_have_is_a_409(client) -> None:
+    response = await client.get("/classic/mac?name=Twin")
+    assert response.status == 409
+    assert (await response.json())["error"] == (
+        "Several connected devices are named 'Twin', use the MAC"
+    )
 
 
 async def test_an_unknown_device_name_in_an_upload_is_a_404(client) -> None:

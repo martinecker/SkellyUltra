@@ -116,7 +116,9 @@ async def test_cache_scan_discovers_on_all_adapters_at_once() -> None:
         f"stop {HCI0}",
         f"stop {HCI1}",
     ]
-    assert manager._scanner._names == {"Animated Skelly": MAC}
+    assert {mac: name for mac, (name, _) in manager._scanner._names.items()} == {
+        MAC: "Animated Skelly"
+    }
 
 
 async def test_discovery_already_running_here_is_left_running() -> None:

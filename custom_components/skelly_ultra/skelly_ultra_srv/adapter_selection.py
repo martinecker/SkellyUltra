@@ -14,9 +14,9 @@ only moves away from the adapter it used before for a clear gain.
 
 from __future__ import annotations
 
+import itertools
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-import itertools
 
 # Gain needed to move a Skelly away from the adapter it used before
 RSSI_MARGIN_DB = 8.0

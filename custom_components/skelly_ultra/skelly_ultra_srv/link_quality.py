@@ -18,10 +18,10 @@ from __future__ import annotations
 import asyncio
 import ctypes
 import ctypes.util
+import logging
 import os
 import socket
 import struct
-import logging
 import time
 
 _LOGGER = logging.getLogger(__name__)

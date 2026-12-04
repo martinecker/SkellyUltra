@@ -8,6 +8,7 @@ import logging
 import re
 import tempfile
 from bisect import bisect_right
+from typing import NoReturn
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -168,9 +169,7 @@ def _has_playback_port(
     else:
         _LOGGER.debug("pw resolve: no ports found for %s", node_name)
 
-    if payload and _has_playback_port_from_payload(payload, node_name):
-        return True
-    return False
+    return bool(payload and _has_playback_port_from_payload(payload, node_name))
 
 
 def _has_playback_port_from_payload(payload: str, node_name: str) -> bool:
@@ -209,10 +208,7 @@ def _is_playback_sink(props: dict[str, object]) -> bool:
         return True
 
     factory_name = props.get("factory.name")
-    if isinstance(factory_name, str) and "a2dp" in factory_name.lower():
-        return True
-
-    return False
+    return bool(isinstance(factory_name, str) and "a2dp" in factory_name.lower())
 
 
 def _matches(source: str, mac_key: str) -> bool:
@@ -287,9 +283,8 @@ async def _run_pw_dump() -> tuple[list[dict[str, object]], str]:
         start_index = -1
         for candidate in ("[", "{"):
             idx = payload.find(candidate)
-            if idx != -1:
-                if start_index == -1 or idx < start_index:
-                    start_index = idx
+            if idx != -1 and (start_index == -1 or idx < start_index):
+                start_index = idx
         if start_index > 0:
             data = _try_parse(payload[start_index:])
 
@@ -316,7 +311,6 @@ async def _run_pw_dump() -> tuple[list[dict[str, object]], str]:
     if data is None:
         _log_parse_failure(payload)
 
-    assert data is not None
     return _extend_with_text_nodes(data, payload), payload
 
 
@@ -523,7 +517,7 @@ def _ensure_dict_list(obj: object) -> list[dict[str, object]]:
     return []
 
 
-def _log_parse_failure(payload: str) -> None:
+def _log_parse_failure(payload: str) -> NoReturn:
     """Persist payload to temporary file and raise RuntimeError."""
 
     snippet = payload[:500]

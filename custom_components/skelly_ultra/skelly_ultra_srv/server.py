@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
 import functools
 import json
 import logging
 import math
 import os
-from pathlib import Path
 import re
 import shutil
 import tempfile
+from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any, Literal
 
 from aiohttp import web
@@ -502,11 +502,18 @@ class SkellyUltraServer:
     def _resolve_device_name(self, device_name: str) -> str:
         """Return the MAC of the connected device with this name.
 
-        Raises RequestError (404) when no connected device has the name.
+        Raises RequestError: 404 when no connected device has the name, 409
+        when several do.
         """
-        device = self.bt_manager.get_device_by_name(device_name)
-        if not device:
+        devices = self.bt_manager.get_devices_by_name(device_name)
+        if len(devices) > 1:
+            raise RequestError(
+                f"Several connected devices are named '{device_name}', use the MAC",
+                409,
+            )
+        if not devices:
             raise RequestError(f"Device '{device_name}' not found", 404)
+        device = devices[0]
         _LOGGER.info("Found device %s with MAC: %s", device_name, device.mac)
         return device.mac
 
@@ -976,7 +983,12 @@ class SkellyUltraServer:
                 "count": len(devices),
             }
         if by_name:
-            device = self.bt_manager.get_device_by_name(key)
+            devices = self.bt_manager.get_devices_by_name(key)
+            if len(devices) > 1:
+                raise RequestError(
+                    f"Several connected devices are named '{key}', use the MAC", 409
+                )
+            device = devices[0] if devices else None
             device_name, mac = key, device.mac if device else None
         else:
             device = self.bt_manager.get_device_by_mac(key)
@@ -1622,8 +1634,7 @@ class SkellyUltraServer:
         # have been this Skelly; there is no telling which speaker it was
         if self.audio_player.is_playing("default"):
             _LOGGER.info(
-                "Stopping playback on the default sink, as the live link of %s "
-                "dropped",
+                "Stopping playback on the default sink, as the live link of %s dropped",
                 mac,
             )
             await self.audio_player.stop("default")
@@ -1720,6 +1731,7 @@ class SkellyUltraServer:
             await self.audio_player.close()
         finally:
             shutil.rmtree(self.app["upload_dir"], ignore_errors=True)
+
 
 if __name__ == "__main__":
     # `python -m skelly_ultra_srv.server`, as older setups start it. This

@@ -3,14 +3,14 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
 import contextlib
-from dataclasses import dataclass, field
-from datetime import UTC, datetime
 import itertools
 import logging
 import re
 import uuid
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
 
 from bleak import BleakClient, BleakScanner
 from bleak.backends.bluezdbus import manager as bluez_manager
@@ -23,7 +23,7 @@ from dbus_fast.aio import MessageBus
 from dbus_fast.errors import DBusError
 
 from . import bluez
-from .adapter_selection import AdapterChoice, LiveConstraints, choose_adapter
+from .adapter_selection import LiveConstraints, choose_adapter
 from .bluez_discovery import run_discovery_call
 from .mtu import acquire_mtu
 
@@ -41,11 +41,10 @@ def _put_nowait_dropping_oldest(queue: asyncio.Queue, item) -> None:
     try:
         queue.put_nowait(item)
     except asyncio.QueueFull:
-        try:
+        with contextlib.suppress(asyncio.QueueEmpty, asyncio.QueueFull):
             queue.get_nowait()
             queue.put_nowait(item)
-        except Exception:
-            pass
+
 
 # Skelly Ultra BLE UUIDs
 WRITE_UUID = "0000ae01-0000-1000-8000-00805f9b34fb"
@@ -142,7 +141,7 @@ def _reset_bleak_bluez_manager() -> None:
     if bus is not None:
         try:
             bus.disconnect()
-        except Exception:  # noqa: BLE001 - best effort
+        except Exception:  # Best effort
             _LOGGER.debug("Disconnecting the old BlueZ bus failed", exc_info=True)
     _LOGGER.warning("Reset bleak's BlueZ D-Bus connection")
 
@@ -188,7 +187,7 @@ async def _stop_bleak_discovery(
                 ):
                     return
                 await asyncio.sleep(0.5)
-    except Exception:  # noqa: BLE001 - best effort
+    except Exception:  # Best effort
         _LOGGER.debug("StopDiscovery on bleak's connection failed", exc_info=True)
 
 
@@ -343,19 +342,15 @@ class BLESessionManager:
 
         if self._scanner_task:
             self._scanner_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._scanner_task
-            except asyncio.CancelledError:
-                pass
             self._scanner_task = None
             _LOGGER.info("Stopped background BLE scanner")
 
         if self._cleanup_task:
             self._cleanup_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._cleanup_task
-            except asyncio.CancelledError:
-                pass
             self._cleanup_task = None
 
         # Disconnect all sessions: the devices in parallel, since each
@@ -481,7 +476,7 @@ class BLESessionManager:
         """Keep one background scanner per adapter BlueZ currently has."""
         try:
             adapters = await _list_adapters()
-        except Exception:  # noqa: BLE001 - keep the current scanners
+        except Exception:  # Keep the current scanners
             _LOGGER.debug("Listing Bluetooth adapters failed", exc_info=True)
             return
         async with self._scanner_start_lock:
@@ -621,7 +616,7 @@ class BLESessionManager:
             except TimeoutError:
                 _LOGGER.warning("Background BLE scanner stop on %s hung", adapter)
                 await self._recover_bluez_manager(adapter=adapter)
-            except Exception:  # noqa: BLE001 - best effort
+            except Exception:  # Best effort
                 _LOGGER.debug("Undoing a scanner start failed", exc_info=True)
                 await _stop_bleak_discovery(adapter)
             return False
@@ -820,12 +815,10 @@ class BLESessionManager:
                 device = cached.device
 
                 # Apply name filter if provided
-                if name_filter:
-                    if (
-                        not device.name
-                        or name_filter.lower() not in device.name.lower()
-                    ):
-                        continue
+                if name_filter and (
+                    not device.name or name_filter.lower() not in device.name.lower()
+                ):
+                    continue
 
                 results.append(
                     {
@@ -1019,7 +1012,7 @@ class BLESessionManager:
                 for scanner in started:
                     try:
                         await run_discovery_call(scanner.stop, SCANNER_START_TIMEOUT)
-                    except Exception:  # noqa: BLE001 - best effort
+                    except Exception:  # Best effort
                         _LOGGER.debug(
                             "Stopping the direct BLE scan failed", exc_info=True
                         )
@@ -1425,7 +1418,9 @@ class BLESessionManager:
                     await self._recover_bluez_manager(own_connect=True)
                 reason = str(exc) or "timed out"
                 _LOGGER.error("Failed to connect to BLE device: %s", reason)
-                raise RuntimeError(f"Failed to connect to BLE device: {reason}") from exc
+                raise RuntimeError(
+                    f"Failed to connect to BLE device: {reason}"
+                ) from exc
 
             # On Linux, Bleak reports the default MTU of 23 until the
             # negotiated one is read from BlueZ. Read it before notifications
@@ -1534,7 +1529,7 @@ class BLESessionManager:
         try:
             async with asyncio.timeout(10):
                 await client.disconnect()
-        except BaseException:  # noqa: BLE001 - best effort
+        except BaseException:  # Best effort
             _LOGGER.debug("Disconnect after failed connect failed", exc_info=True)
 
     async def send_command(self, session_id: str, cmd_bytes: bytes) -> None:
@@ -1910,6 +1905,4 @@ class BLESessionManager:
         Returns:
             List of session info dicts
         """
-        return [
-            self.get_session_info(session_id) for session_id in self._sessions.keys()
-        ]
+        return [self.get_session_info(session_id) for session_id in self._sessions]

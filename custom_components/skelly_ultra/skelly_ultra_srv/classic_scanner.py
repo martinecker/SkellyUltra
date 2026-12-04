@@ -11,6 +11,7 @@ from dbus_fast.errors import DBusError
 
 from .bluez_client import BluezClient
 from .bluez_discovery import run_discovery_call
+from .name_match import match_name
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -19,6 +20,9 @@ SCAN_DURATION = 15.0
 SCAN_INTERVAL = 5.0
 # How long a lookup by name discovers when the name isn't cached
 NAME_LOOKUP_SCAN_DURATION = 5.0
+# How long a device's name stays cached after a discovery last listed it.
+# BlueZ lists paired devices even when they are out of range, so theirs stay.
+NAME_CACHE_TIMEOUT = 300.0
 
 
 class ClassicScanner:
@@ -43,7 +47,8 @@ class ClassicScanner:
         self._running = False
         self._paused = False
         self._holds = 0  # Pending pauses (playback, BLE connects, pairing)
-        self._names: dict[str, str] = {}  # Device name -> MAC address
+        # MAC address -> (device name, loop time a discovery last listed it)
+        self._names: dict[str, tuple[str, float]] = {}
         self._background_tasks: set[asyncio.Task] = set()
 
     async def start(self) -> None:
@@ -132,10 +137,11 @@ class ClassicScanner:
         try:
             await asyncio.sleep(duration)
             devices = await self._client.discovered_devices()
+            now = asyncio.get_running_loop().time()
             for mac_address, device_name in devices.items():
                 if not device_name:
                     continue
-                self._names[device_name] = mac_address
+                self._names[mac_address] = (device_name, now)
                 _LOGGER.debug("Cached device: %s -> %s", device_name, mac_address)
         finally:
             await self._client.stop_discovery(started)
@@ -173,19 +179,46 @@ class ClassicScanner:
 
             _LOGGER.info("Background Bluetooth scanner stopped")
 
+    def _cached_mac(self, device_name: str) -> str | None:
+        """Return the MAC of the cached device with this name (see match_name).
+
+        Drops expired entries first, unless scanning is paused: nothing
+        refreshes them then, and a lookup would have to discover during
+        playback, which the pause avoids.
+
+        Raises:
+            RuntimeError: If several cached devices have the name
+        """
+        if not self._holds:
+            oldest = asyncio.get_running_loop().time() - NAME_CACHE_TIMEOUT
+            self._names = {
+                mac: (name, seen)
+                for mac, (name, seen) in self._names.items()
+                if seen >= oldest
+            }
+        macs = match_name(
+            device_name, ((name, mac) for mac, (name, _) in self._names.items())
+        )
+        if len(macs) > 1:
+            raise RuntimeError(
+                f"Several devices are named {device_name}: {', '.join(sorted(macs))}"
+                "; use the MAC"
+            )
+        return macs[0] if macs else None
+
     async def mac_by_name(self, device_name: str) -> str:
-        """Return the MAC of the device with this exact name.
+        """Return the MAC of the device with this name (see match_name).
 
         Waits up to 10 s for the background scan if it runs, then discovers
         on its own.
 
         Raises:
-            RuntimeError: If no device has the name, or discovery fails
+            RuntimeError: If no device or several devices have the name, or
+                discovery fails
         """
         _LOGGER.debug("Looking up device by name: %s", device_name)
 
-        if device_name in self._names:
-            mac_address = self._names[device_name]
+        if mac_address := self._cached_mac(device_name):
             _LOGGER.info(
                 "Found device %s in cache with MAC: %s", device_name, mac_address
             )
@@ -198,8 +231,7 @@ class ClassicScanner:
             )
             for i in range(20):  # Check every 0.5 seconds for 10 seconds
                 await asyncio.sleep(0.5)
-                if device_name in self._names:
-                    mac_address = self._names[device_name]
+                if mac_address := self._cached_mac(device_name):
                     _LOGGER.info(
                         "Found device %s in cache with MAC: %s (after %s seconds)",
                         device_name,
@@ -215,13 +247,14 @@ class ClassicScanner:
         try:
             await self._scan(NAME_LOOKUP_SCAN_DURATION)
         except RuntimeError:
+            # Already an error for the caller; DiscoveryTimeoutError is also a
+            # TimeoutError (an OSError), which the next clause would wrap
             raise
         except (DBusError, OSError) as exc:
             _LOGGER.exception("Failed to discover device by name")
             raise RuntimeError("Failed to discover device by name") from exc
 
-        if device_name in self._names:
-            mac_address = self._names[device_name]
+        if mac_address := self._cached_mac(device_name):
             _LOGGER.info("Found device %s with MAC: %s", device_name, mac_address)
             return mac_address
 

@@ -22,6 +22,7 @@ from . import bluez
 from .adapter_slots import AdapterSlots
 from .bluez_client import BluezClient
 from .classic_scanner import ClassicScanner
+from .name_match import match_name
 from .pairing import Pairing
 from .pipewire_utils import resolve_bluez_output_node
 
@@ -487,6 +488,8 @@ class BluetoothManager:
             mac_address = await self._scanner.mac_by_name(device_name)
             success = await by_mac(mac_address)
         except RuntimeError:
+            # Already an error for the caller; DiscoveryTimeoutError is also a
+            # TimeoutError (an OSError), which the next clause would wrap
             raise
         except (DBusError, OSError) as exc:
             _LOGGER.exception("Failed to %s by name", action)
@@ -915,19 +918,19 @@ class BluetoothManager:
         """
         return self._connected_devices.get(mac.upper())
 
-    def get_device_by_name(self, name: str) -> DeviceInfo | None:
-        """Get device info by name.
+    def get_devices_by_name(self, name: str) -> list[DeviceInfo]:
+        """Return the connected devices with this name (see match_name).
 
-        Args:
-            name: Name of the device
-
-        Returns:
-            DeviceInfo or None if not found
+        More than one means the name is ambiguous.
         """
-        for device in self._connected_devices.values():
-            if device.name and name.lower() in device.name.lower():
-                return device
-        return None
+        return match_name(
+            name, ((device.name, device) for device in self._connected_devices.values())
+        )
+
+    def get_device_by_name(self, name: str) -> DeviceInfo | None:
+        """Return the one connected device with this name, if exactly one has it."""
+        devices = self.get_devices_by_name(name)
+        return devices[0] if len(devices) == 1 else None
 
     def get_device_adapter_path(self, mac: str | None) -> str | None:
         """Return the adapter path mapped to the provided MAC if known."""

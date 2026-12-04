@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import logging
+import signal
 from collections import deque
 from collections.abc import Awaitable, Callable
 from enum import Enum
-import logging
 from pathlib import Path
-import signal
 from typing import NamedTuple
 
 from .pipewire_utils import resolve_bluez_output_node, set_node_volume
@@ -593,19 +593,6 @@ class AudioPlayer:
 
         session = self._playback_sessions.get(self._session_key(target))
         return session is not None and session.process.returncode is None
-
-    def get_current_file(self, target: str | None = None) -> str | None:
-        """Get the currently playing file path."""
-        if target is None:
-            for session in self._playback_sessions.values():
-                if session.process.returncode is None:
-                    return session.file_path
-            return None
-
-        session = self._playback_sessions.get(self._session_key(target))
-        if session and session.process.returncode is None:
-            return session.file_path
-        return None
 
     def get_all_sessions(self) -> dict[str, tuple[str, bool]]:
         """Get information about all playback sessions."""

@@ -1,6 +1,7 @@
 """Colored logging formatter for terminal output."""
 
 import logging
+from typing import ClassVar
 
 
 class ColoredFormatter(logging.Formatter):
@@ -12,7 +13,7 @@ class ColoredFormatter(logging.Formatter):
     WHITE = "\033[97m"  # Bright white
 
     # Level colors (similar to Home Assistant style)
-    COLORS = {
+    COLORS: ClassVar[dict[int, str]] = {
         logging.DEBUG: "\033[36m",  # Cyan
         logging.INFO: "\033[32m",  # Green
         logging.WARNING: "\033[33m",  # Yellow
