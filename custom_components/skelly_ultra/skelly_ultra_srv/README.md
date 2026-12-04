@@ -21,7 +21,7 @@ A Python REST API server using aiohttp for managing Bluetooth Classic device con
 
 This server is designed to work around limitations of managing Bluetooth Classic audio devices from within Home Assistant containers. It provides a REST API interface to:
 
-- 📡 Connect and pair with Bluetooth Classic devices (the speaker inside the animatronic)
+- 📡 Pair and connect Bluetooth Classic devices (the speaker inside the animatronic)
 - 🎵 Play audio files through connected devices
 - 🔗 **Manage multiple device connections simultaneously** - connect to and control multiple devices at once
 
@@ -32,29 +32,29 @@ The server can also act as a BLE proxy to control the BLE device in one or more 
 
 For details see the [🔷 BLE Proxy Endpoints](#-ble-proxy-endpoints)
 
-**Note**: The server requires Linux with BlueZ, for both the BLE proxy and the Bluetooth Classic A2DP speaker endpoints. The BLE proxy talks to BlueZ directly over D-Bus (for example to recover a stuck scanner or drop a stale link), and the speaker endpoints use command line tools like `bluetoothctl` that are only available there. It does not run on Windows or macOS.
+**Note**: The server requires Linux with BlueZ, for both the BLE proxy and the Bluetooth Classic A2DP speaker endpoints. The BLE proxy talks to BlueZ directly over D-Bus (for example to recover a stuck scanner or drop a stale link), and the speaker endpoints use BlueZ over D-Bus and PipeWire, which are only available there. It does not run on Windows or macOS.
 
 ## 📋 Requirements
 
 - 🐍 **Python 3.11+**
 - 🌐 **aiohttp** (Python web framework)
-- 📡 **bluetoothctl** (part of bluez - Bluetooth management)
-- 🔊 **pw-play** (part of PipeWire - audio playback)
-- 🎚️ **pactl** (part of pulseaudio-utils, needs pipewire-pulse running - sets each Skelly's speaker volume to 100% after it connects; without it a newly paired Skelly stays at WirePlumber's default of 40%)
+- 📡 **BlueZ** (`bluetoothd`; the BLE library also calls `bluetoothctl --version`)
+- 🔊 **pw-play**, **pw-cat** and **pw-dump** (part of PipeWire, `pipewire-bin` on Debian - audio playback, the optional keep-alive, and finding each Skelly's sink)
+- 🎚️ **wpctl** (part of WirePlumber - sets each Skelly's speaker volume to 100% after it connects; without it a newly paired Skelly stays at WirePlumber's default of 40%)
 
 **Important**: When using a Raspberry Pi to run the server it is *highly* recommended to use a dedicated Bluetooth USB dongle. The built-in Bluetooth controller usually has problems to stream audio to a classic Bluetooth speaker device like the Ultra Skelly, resulting in very choppy playback. I've successfully used the TP-Link UB500 Plus.
 
 ## ⚙️ Installation
 
-### 1. Install System and Pytthon Dependencies
+### 1. Install System and Python Dependencies
 
 ```bash
 # On Debian/Ubuntu
 sudo apt-get update
-sudo apt-get install bluez pipewire-bin pulseaudio-utils python3-venv
+sudo apt-get install bluez pipewire-bin wireplumber python3-venv
 
 # On Fedora
-sudo dnf install bluez pipewire-utils pulseaudio-utils python3-pip
+sudo dnf install bluez pipewire-utils wireplumber python3-pip
 ```
 
 Install the Python dependencies, which are specified in `pyproject.toml`, into a virtual environment (newer distributions, including Raspberry Pi OS, refuse a system-wide `pip install`):
@@ -252,7 +252,7 @@ docker restart skelly-ultra-server
 
 ### Automated Pairing (Recommended)
 
-The server supports **automated pairing using D-Bus** via the `/pair_and_trust_by_name` and `/pair_and_trust_by_mac` endpoints. The server automatically handles privilege elevation when needed for pairing operations.
+The server supports **automated pairing using D-Bus** via the `/classic/pair_and_trust_by_name` and `/classic/pair_and_trust_by_mac` endpoints. The server automatically handles privilege elevation when needed for pairing operations.
 
 **✨ Key Features:**
 
@@ -348,15 +348,7 @@ curl -X POST http://localhost:8765/classic/pair_and_trust_by_mac \
 
 If you cannot configure sudo, you can pair manually:
 
-#### Option 1: Use the helper script
-
-```bash
-chmod +x pair_device.sh
-./pair_device.sh <MAC_ADDRESS> <PIN>
-# Example: ./pair_device.sh F5:A1:BC:80:63:EC 1234
-```
-
-#### Option 2: Manual pairing with bluetoothctl
+#### Pairing with bluetoothctl
 
 ```bash
 bluetoothctl
@@ -372,7 +364,7 @@ bluetoothctl
 > exit
 ```
 
-**After pairing once (either method), the REST API can connect/disconnect automatically without root.**
+**After pairing once, the REST API can connect/disconnect automatically without root.**
 
 ## 🌐 API Endpoints
 
@@ -472,9 +464,10 @@ This endpoint discovers the device by name, then uses a D-Bus agent to handle PI
 
 **Parameters:**
 
-- `device_name` (required): Name of the Bluetooth device to pair
-- `pin` (required): PIN code for pairing
-- `timeout` (optional): Maximum time to wait for pairing, default 30 seconds
+- `device_name` (required): Name of the Bluetooth device to pair. Matched ignoring case; if no device has exactly this name, a name that contains it is used, but only if exactly one device's does
+- `pin` (optional): PIN code for pairing, 1 to 16 letters or digits, default `1234`
+- `timeout` (optional): Maximum time to wait for pairing, 1 to 300 seconds, default 30
+- `adapter_path` (optional): Pair on this adapter, e.g. `/org/bluez/hci1`, instead of letting the server choose
 - `ble_address` (optional): The Skelly's BLE address. If it has a BLE proxy session, the live link uses the same adapter (see [Adapter selection](#adapter-selection))
 
 **Response (success):**
@@ -485,7 +478,8 @@ This endpoint discovers the device by name, then uses a D-Bus agent to handle PI
     "paired": true,
     "trusted": true,
     "device_name": "Skelly Speaker",
-    "mac": "AA:BB:CC:DD:EE:FF"
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
 
@@ -501,9 +495,10 @@ This endpoint discovers the device by name, then uses a D-Bus agent to handle PI
 **Status Codes:**
 
 - `200`: Pairing successful
-- `403`: Not running as root, no sudo available, and device not paired
-- `503`: D-Bus not available or device not found
-- `400`: Invalid request or pairing failed
+- `403`: Sudo needs a password (see [Configure Sudo for Pairing](#setup-configure-sudo-for-pairing-one-time))
+- `404`: Device not found (not discovered, or no device with that name)
+- `503`: Bluetooth isn't usable: BlueZ or D-Bus not available, sudo not installed, or no Bluetooth adapter
+- `400`: Invalid request or pairing failed (refused, timed out, all adapters busy, several devices with that name)
 
 **Note:** If not running as root, the server will automatically attempt to use `sudo` for pairing. Ensure your user has sudo privileges (preferably passwordless for automation).
 
@@ -542,47 +537,39 @@ This endpoint uses a D-Bus agent to handle PIN code requests automatically, elim
 **Parameters:**
 
 - `mac` (required): MAC address of the device to pair
-- `pin` (required): PIN code for pairing
-- `timeout` (optional): Maximum time to wait for pairing, default 30 seconds
+- `pin` (optional): PIN code for pairing, 1 to 16 letters or digits, default `1234`
+- `timeout` (optional): Maximum time to wait for pairing, 1 to 300 seconds, default 30
+- `adapter_path` (optional): Pair on this adapter, e.g. `/org/bluez/hci1`, instead of letting the server choose
 - `ble_address` (optional): The Skelly's BLE address. If it has a BLE proxy session, the live link uses the same adapter (see [Adapter selection](#adapter-selection))
 
-**Response (success):**
+**Response (success, also if the device was already paired):**
 
 ```json
 {
     "success": true,
     "paired": true,
     "trusted": true,
-    "mac": "AA:BB:CC:DD:EE:FF"
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
 
-**Response (not root, device not paired):**
+**Response (failure):**
 
 ```json
 {
     "success": false,
-    "error": "error message indicating pairing failure"
-}
-```
-
-**Response (already paired):**
-
-```json
-{
-    "success": true,
-    "paired": true,
-    "trusted": true,
-    "mac": "AA:BB:CC:DD:EE:FF"
+    "error": "Pairing timed out after 30.0 seconds"
 }
 ```
 
 **Status Codes:**
 
 - `200`: Pairing successful
-- `403`: Not running as root and device not paired
-- `503`: D-Bus not available or device not found
-- `400`: Invalid request or pairing failed
+- `403`: Sudo needs a password (see [Configure Sudo for Pairing](#setup-configure-sudo-for-pairing-one-time))
+- `404`: Device not found (not discovered, or no device with that name)
+- `503`: Bluetooth isn't usable: BlueZ or D-Bus not available, sudo not installed, or no Bluetooth adapter
+- `400`: Invalid request or pairing failed (refused, timed out, all adapters busy, several devices with that name)
 
 **Example:**
 
@@ -600,35 +587,40 @@ curl -X POST http://localhost:8765/classic/pair_and_trust_by_mac \
 
 **Notes:**
 
-- First time pairing requires root to register D-Bus agent
+- Pairing needs root to register the D-Bus agent; when the server isn't root, it pairs through `sudo`
 - Once paired, device can be connected without root using `/classic/connect_by_mac`
 - Device will be automatically trusted after successful pairing
-- If device is already paired, trusts it and returns success (no root needed)
+- If device is already paired on the adapter, trusts it and returns success (no root needed)
 
 ### 🔗 POST /classic/connect_by_name
-Connect to a Bluetooth device by name.
+
+Connect to a paired Bluetooth device by name. The name is matched like for [pair_and_trust_by_name](#-post-classicpair_and_trust_by_name). Connecting doesn't pair: pair the device first. `pin` is used to pair again if the device dropped its bond, and in the not-paired error (default `1234`).
 
 **Request Body:**
 
 ```json
 {
     "device_name": "Skelly Speaker",
-    "pin": "1234"
+    "pin": "1234",
+    "ble_address": "AA:BB:CC:DD:EE:00"
 }
 ```
+
+`ble_address` (optional) is as for [connect_by_mac](#-post-classicconnect_by_mac).
 
 **Response:**
 ```json
 {
     "success": true,
     "device_name": "Skelly Speaker",
-    "mac": "AA:BB:CC:DD:EE:FF"
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
 
 ### 🔗 POST /classic/connect_by_mac
 
-Connect to a Bluetooth device by MAC address.
+Connect to a paired Bluetooth device by MAC address. Connecting doesn't pair: pair the device first. `pin` is used to pair again if the device dropped its bond, and in the not-paired error (default `1234`).
 
 **Request Body:**
 
@@ -648,7 +640,8 @@ Connect to a Bluetooth device by MAC address.
 {
     "success": true,
     "device_name": "Skelly Speaker",
-    "mac": "AA:BB:CC:DD:EE:FF"
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
 
@@ -664,8 +657,18 @@ Get the names of all connected devices, or query for a specific device by MAC ad
 ```json
 {
     "devices": [
-        {"name": "Skelly Speaker 1", "mac": "AA:BB:CC:DD:EE:FF"},
-        {"name": "Skelly Speaker 2", "mac": "AA:BB:CC:DD:EE:FE"}
+        {
+            "name": "Skelly Speaker 1",
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "adapter_path": "/org/bluez/hci0",
+            "pipewire_node": "bluez_output.AA_BB_CC_DD_EE_FF.1"
+        },
+        {
+            "name": "Skelly Speaker 2",
+            "mac": "AA:BB:CC:DD:EE:FE",
+            "adapter_path": "/org/bluez/hci1",
+            "pipewire_node": "bluez_output.AA_BB_CC_DD_EE_FE.1"
+        }
     ],
     "count": 2
 }
@@ -677,9 +680,12 @@ Get the names of all connected devices, or query for a specific device by MAC ad
 {
     "device_name": "Skelly Speaker",
     "mac": "AA:BB:CC:DD:EE:FF",
-    "connected": true
+    "connected": true,
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
+
+A MAC that isn't connected gives `"connected": false` and `null` for the name and adapter.
 
 **Example:**
 
@@ -697,14 +703,24 @@ Get the MAC addresses of all connected devices, or search for a device by name.
 
 **Query Parameters:**
 
-- `name` (optional): Device name to search for
+- `name` (optional): Device name to search for among the connected devices, matched like for [pair_and_trust_by_name](#-post-classicpair_and_trust_by_name). Several connected devices with the name give a `409`
 
 **Response (all devices):**
 ```json
 {
     "devices": [
-        {"name": "Skelly Speaker 1", "mac": "AA:BB:CC:DD:EE:FF"},
-        {"name": "Skelly Speaker 2", "mac": "AA:BB:CC:DD:EE:FE"}
+        {
+            "name": "Skelly Speaker 1",
+            "mac": "AA:BB:CC:DD:EE:FF",
+            "adapter_path": "/org/bluez/hci0",
+            "pipewire_node": "bluez_output.AA_BB_CC_DD_EE_FF.1"
+        },
+        {
+            "name": "Skelly Speaker 2",
+            "mac": "AA:BB:CC:DD:EE:FE",
+            "adapter_path": "/org/bluez/hci1",
+            "pipewire_node": "bluez_output.AA_BB_CC_DD_EE_FE.1"
+        }
     ],
     "count": 2
 }
@@ -714,9 +730,10 @@ Get the MAC addresses of all connected devices, or search for a device by name.
 
 ```json
 {
-    "mac": "AA:BB:CC:DD:EE:FF",
     "device_name": "Skelly Speaker",
-    "connected": true
+    "mac": "AA:BB:CC:DD:EE:FF",
+    "connected": true,
+    "adapter_path": "/org/bluez/hci0"
 }
 ```
 
@@ -773,10 +790,12 @@ curl -X POST http://localhost:8765/classic/play \
     "filename": "audio.wav",
     "is_playing": true,
     "sessions": {
-        "AA:BB:CC:DD:EE:FF": ["/tmp/skelly_audio_xyz/audio.wav", true]
+        "AA:BB:CC:DD:EE:FF": ["/tmp/skelly_audio_k3j9x2/tmpa1b2c3d4.wav", true]
     }
 }
 ```
+
+`sessions` maps each target (its MAC, or `default` when no target was given) to `[file, still playing]`. The upload is saved under a temporary name and deleted after it has finished playing, by the next upload or at the latest when the server stops. Uploads can be up to 50 MB. If a target isn't connected, the response is a `400` with `"error": "The following devices are not connected: ..."`.
 
 ### 🎵 POST /classic/play_filename
 
@@ -816,10 +835,11 @@ Stop currently playing audio.
 ```json
 {
     "mac": "AA:BB:CC:DD:EE:FF",  // Optional: stop specific device
-    "device_name": "Skelly Speaker",  // Optional: find device by name
-    "all": true  // Optional: explicitly stop all (default behavior)
+    "device_name": "Skelly Speaker"  // Optional: find device by name
 }
 ```
+
+Without `mac` or `device_name`, playback stops on all devices. A `device_name` that isn't connected gives a `404`, and one that several connected devices have gives a `409`.
 
 **Response:**
 
@@ -840,10 +860,11 @@ Disconnect Bluetooth device(s).
 ```json
 {
     "mac": "AA:BB:CC:DD:EE:FF",  // Optional: disconnect specific device
-    "device_name": "Skelly Speaker",  // Optional: find device by name
-    "all": true  // Optional: explicitly disconnect all (default behavior)
+    "device_name": "Skelly Speaker"  // Optional: find device by name
 }
 ```
+
+Without `mac` or `device_name`, all devices are disconnected. A `device_name` that isn't connected gives a `404`, and one that several connected devices have gives a `409`.
 
 **Response:**
 
@@ -863,26 +884,31 @@ Get comprehensive status information including all connected devices and their p
 ```json
 {
     "bluetooth": {
-        "connected": true,
+        "connected_count": 1,
         "devices": [
             {
                 "name": "Skelly Speaker",
                 "mac": "AA:BB:CC:DD:EE:FF",
-                "connected": true
+                "adapter_path": "/org/bluez/hci0",
+                "pipewire_node": "bluez_output.AA_BB_CC_DD_EE_FF.1"
             }
         ]
     },
     "audio": {
         "is_playing": true,
-        "sessions": {
-            "AA:BB:CC:DD:EE:FF": {
-                "file": "/tmp/skelly_audio_xyz/audio.wav",
-                "playing": true
+        "active_sessions": 1,
+        "sessions": [
+            {
+                "target": "AA:BB:CC:DD:EE:FF",
+                "file_path": "/tmp/skelly_audio_k3j9x2/tmpa1b2c3d4.wav",
+                "is_playing": true
             }
-        }
+        ]
     }
 }
 ```
+
+`active_sessions` counts the playback sessions the server still knows, including ones whose clip has ended (`"is_playing": false`).
 
 ---
 
@@ -1057,7 +1083,7 @@ curl -X POST http://localhost:8765/ble/connect \
 
 - Save the returned `session_id` for subsequent requests
 - Each session maintains its own notification buffer
-- Sessions automatically timeout after 5 minutes of inactivity
+- Sessions are closed after about 2 minutes without requests or polls
 
 ### 📤 POST /ble/send_command
 
@@ -1144,13 +1170,13 @@ Retrieves buffered BLE notifications as raw bytes (hex strings). This endpoint u
     "notifications": [
         {
             "sequence": 1,
-            "timestamp": "2025-11-14T10:30:00.123456",
+            "timestamp": "2025-11-14T10:30:00.123456+00:00",
             "sender": "0000ffe1-0000-1000-8000-00805f9b34fb",
             "data": "BB E0 32 00 01 00 00 00 00 00 00 00 00 00 00 00 00 00 FF"
         },
         {
             "sequence": 2,
-            "timestamp": "2025-11-14T10:30:00.234567",
+            "timestamp": "2025-11-14T10:30:00.234567+00:00",
             "sender": "0000ffe1-0000-1000-8000-00805f9b34fb",
             "data": "BB D1 00 00 00 01 61 75 64 69 6F 31 2E 6D 70 33 00 FF"
         }
@@ -1285,7 +1311,7 @@ curl -X POST http://localhost:8765/ble/disconnect \
 - Session is completely removed and cannot be reused
 - Buffered notifications are discarded
 - Subsequent requests with that session_id will fail
-- Sessions also auto-disconnect after 5 minutes of inactivity
+- Sessions are also closed after about 2 minutes without requests or polls
 
 ### 📋 GET /ble/sessions
 
@@ -1301,18 +1327,20 @@ Returns information about all currently active BLE proxy sessions.
         {
             "session_id": "sess-abc12345",
             "address": "AA:BB:CC:DD:EE:FF",
-            "created_at": "2025-11-14T10:00:00.000000",
-            "last_activity": "2025-11-14T10:30:00.123456",
+            "created_at": "2025-11-14T10:00:00.000000+00:00",
+            "last_activity": "2025-11-14T10:30:00.123456+00:00",
             "buffer_size": 5,
-            "is_connected": true
+            "is_connected": true,
+            "adapter": "hci0"
         },
         {
             "session_id": "sess-xyz67890",
             "address": "BB:CC:DD:EE:FF:00",
-            "created_at": "2025-11-14T10:15:00.000000",
-            "last_activity": "2025-11-14T10:31:00.456789",
+            "created_at": "2025-11-14T10:15:00.000000+00:00",
+            "last_activity": "2025-11-14T10:31:00.456789+00:00",
             "buffer_size": 0,
-            "is_connected": true
+            "is_connected": true,
+            "adapter": "hci1"
         }
     ]
 }
@@ -1326,6 +1354,7 @@ Returns information about all currently active BLE proxy sessions.
 - `last_activity`: Last activity timestamp (ISO 8601)
 - `buffer_size`: Number of notifications currently buffered
 - `is_connected`: Whether BLE device is still connected
+- `adapter`: The Bluetooth adapter the link uses
 
 **Status Codes:**
 - `200`: Success
@@ -1344,7 +1373,7 @@ curl -s http://localhost:8765/ble/sessions | jq
 **Notes:**
 
 - Useful for monitoring and debugging
-- Sessions with `last_activity` older than 5 minutes will be auto-cleaned
+- Sessions with `last_activity` older than 2 minutes are closed (checked every minute)
 - `buffer_size` indicates how many notifications are waiting to be retrieved
 
 ---
@@ -1513,8 +1542,7 @@ curl http://localhost:8765/classic/status
 ### ❌ Server won't start
 
 - Check if port 8765 is already in use: `sudo netstat -tulpn | grep 8765`
-- Check if bluetoothctl is available: `which bluetoothctl`
-- Check if pw-play is available: `which pw-play`
+- Check that the tools are available: `which bluetoothctl pw-play pw-cat pw-dump wpctl`
 
 ### 📡 Can't connect to Bluetooth device
 
@@ -1527,7 +1555,7 @@ curl http://localhost:8765/classic/status
 
 - Check PipeWire is running: `systemctl --user status pipewire`
 - List available audio devices: `pw-cli list-objects | grep node.name`. You should see a device called `bluez_output.AA_BB_CC_DD_EE_FF.1` or similar with the MAC address of the Skelly live speaker.
-- Test pw-play directly: `pw-play --target AA:BB:CC:DD:EE:FF /path/to/test.wav` where `AA:BB:CC:DD:EE:FF` should be replaced with the MAC address of your Skelly live speaker.
+- Test pw-play directly: `pw-play --target bluez_output.AA_BB_CC_DD_EE_FF.1 /path/to/test.wav`, using the node name from the step above (or `pipewire_node` in `/classic/status`).
 - Check that certain packages that often conflict with pipewire's ability to use Bluetooth speakers. Remove them via `sudo apt purge`. In particular:
   - bluez-alsa-utils
   - libasound2-plugin-bluez
@@ -1552,8 +1580,13 @@ If a USB Bluetooth dongle hangs (for example `command 0x2005 tx timeout` in `dme
 - **Host**: `0.0.0.0` (all interfaces)
 - **Port**: `8765`
 - **Default PIN**: `1234` (if not specified)
-- **Scan timeout**: 5 seconds
-- **Connection timeout**: 30 seconds
+- **Pairing timeout**: 30 seconds (1 to 300)
+- **Classic connect timeout**: 30 seconds
+- **Background classic discovery**: 15 seconds every 20 seconds, on all adapters; device names stay cached for 5 minutes. A by-name request that misses the cache discovers for 5 seconds
+- **BLE scan and connect discovery timeout**: 10 seconds (scan up to 60, connect up to 120)
+- **BLE session idle timeout**: about 2 minutes
+- **Notification long-poll timeout**: 30 seconds (up to 60), 200 notifications buffered per session
+- **Upload size limit**: 50 MB
 
 ## 🏗️ Architecture
 
@@ -1566,12 +1599,19 @@ The server consists of these main components:
    - **adapter_slots.py**: Which device is connected on each adapter and where each device is paired
    - **bluez_client.py**: Adapters, device objects and discovery over D-Bus; **bluez.py** has the shared BlueZ helpers
    - **classic_scanner.py**: Background discovery that caches device names for the by-name endpoints
-3. **audio_player.py**: Manages audio playback using pw-play (PipeWire)
+   - **name_match.py**: The rule for finding devices by name
+3. **audio_player.py**: Manages audio playback using pw-play (PipeWire), and the optional silence keep-alive (pw-cat)
+   - **pipewire_utils.py**: Finds a Skelly's PipeWire sink (pw-dump) and sets its volume (wpctl)
 4. **ble_session_manager.py**: Manages sessions for BLE proxy connections
+   - **adapter_selection.py**: Chooses the adapter for each Skelly by signal strength
+   - **mtu.py**: Reads the negotiated MTU from BlueZ
+5. **bluez_discovery.py**: Serializes BlueZ discovery calls, which BlueZ can't take from two clients at once
+6. **link_quality.py**: RSSI of the server's links, for `/link_quality`
+7. **colored_logging.py**: Colored log output
 
 ## 📝 Notes
 
-- The server uses D-Bus with sudo to elevate privileges to handle pairing (sudo not required after pairing)
+- Pairing uses a D-Bus agent, through sudo when the server isn't root (sudo not required after pairing)
 - Audio playback uses PipeWire's pw-play command for streaming
 - The server is designed to run outside of the Home Assistant container to have direct access to the host's Bluetooth stack
 - Multiple devices can be connected and controlled simultaneously
