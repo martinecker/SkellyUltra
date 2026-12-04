@@ -417,10 +417,10 @@ class BluetoothManager:
         adapter_path: str | None = None,
         preferred_adapter: str | None = None,
     ) -> tuple[bool, str | None]:
-        """Pair and trust a Bluetooth device by name using D-Bus agent.
+        """Pair and trust a device found by name (see match_name).
 
-        This method first discovers the device by name to find its MAC address,
-        then calls pair_and_trust_by_mac to perform the actual pairing.
+        Looks up the device's MAC (discovering if needed), then pairs it like
+        pair_and_trust_by_mac.
 
         Args:
             device_name: Name of the Bluetooth device
@@ -431,12 +431,11 @@ class BluetoothManager:
             preferred_adapter: See pair_and_trust_by_mac
 
         Returns:
-            Tuple of (success: bool, mac_address: str | None)
-            Returns (True, MAC) if pairing successful, (False, None) otherwise
+            (True, the device's MAC)
 
         Raises:
-            RuntimeError: If device not found, D-Bus not available,
-                         not running as root, or pairing fails
+            RuntimeError: If no device or several have the name, BlueZ or
+                D-Bus isn't available, or pairing fails
         """
         return await self._by_name(
             device_name,
@@ -453,16 +452,19 @@ class BluetoothManager:
     async def connect_by_name(
         self, device_name: str, pin: str, *, preferred_adapter: str | None = None
     ) -> tuple[bool, str | None]:
-        """Connect and pair to a Bluetooth device by name.
+        """Connect to a paired device found by name (see match_name).
 
         Args:
             device_name: Name of the Bluetooth device
-            pin: PIN code for pairing
+            pin: The device's PIN, only for the error if it isn't paired
             preferred_adapter: See connect_by_mac
 
         Returns:
-            Tuple of (success: bool, mac_address: str | None)
-            Returns (True, MAC) if connection successful, (False, None) otherwise
+            (True, the device's MAC)
+
+        Raises:
+            RuntimeError: As connect_by_mac, or if no device or several have
+                the name
         """
         return await self._by_name(
             device_name,
@@ -499,23 +501,23 @@ class BluetoothManager:
     async def connect_by_mac(
         self, mac: str, pin: str, *, preferred_adapter: str | None = None
     ) -> bool:
-        """Connect and pair to a Bluetooth device by MAC address.
+        """Connect to a paired device by MAC address.
+
+        This doesn't pair: pair it first with pair_and_trust_by_*.
 
         Args:
             mac: MAC address of the Bluetooth device
-            pin: PIN code for pairing (provided for logging/reference)
+            pin: The device's PIN, only for the error if it isn't paired
             preferred_adapter: Adapter to use if the device is paired and idle
                 on it, e.g. the one the device's BLE link is on
 
         Returns:
-            True if connection successful, False otherwise
+            True (once connected and its PipeWire sink is found)
 
-        Note:
-            Bluetooth Classic devices requiring PIN cannot be fully automated.
-            If device is not already paired, manually pair it first using:
-            bluetoothctl
-            > pair <MAC>
-            > <enter PIN when prompted>
+        Raises:
+            StaleBondError: If BlueZ still has a bond the device dropped
+            RuntimeError: If the device isn't paired, no adapter is free, or
+                connecting fails
         """
         async with self._slots.device_lock(mac.upper()):
             return await self._async_connect_by_mac(

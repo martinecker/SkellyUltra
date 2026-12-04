@@ -273,9 +273,24 @@ async def test_play_without_file_data_is_a_400(client) -> None:
 @pytest.mark.parametrize(
     ("error", "status"),
     [
-        (f"Device {MAC} is NOT paired and needs root privileges", 403),
-        (f"Device {MAC} not found", 503),
-        ("Pairing failed", 400),
+        ("Sudo requires a password but cannot prompt for one. ...", 403),
+        (f"Device {MAC} was not discovered on hci0 (/org/bluez/hci0). ...", 404),
+        (f"Device {MAC} not found at path /org/bluez/hci0/dev_X. ...", 404),
+        ("Could not find device with name: Skelly", 404),
+        ("BlueZ service not available on D-Bus. ...", 503),
+        ("Failed to connect to D-Bus system bus", 503),
+        ("sudo command not found. Please install sudo ...", 503),
+        ("No powered Bluetooth adapters found", 503),
+        ("No Bluetooth adapters found", 503),
+        (
+            "Bluetooth adapter hci0 is not available. Ensure Bluetooth hardware is available and enabled.",
+            503,
+        ),
+        ("Pairing failed: org.bluez.Error.AuthenticationFailed", 400),
+        ("Pairing timed out after 30.0 seconds", 400),
+        ("Several devices are named Skelly: A, B; use the MAC", 400),
+        ("All Bluetooth adapters are currently connected to other devices. ...", 400),
+        ("Sudo pairing failed (exit code 1): Pairing refused", 400),
     ],
 )
 async def test_pairing_errors_keep_their_own_status(client, srv, error, status) -> None:

@@ -1,4 +1,8 @@
-"""Skelly Ultra REST Server for Bluetooth Classic audio management."""
+"""Skelly Ultra REST server.
+
+Plays audio on Skellys over Bluetooth Classic (live mode) and proxies their
+BLE connections for Home Assistant hosts without a nearby adapter.
+"""
 
 from __future__ import annotations
 

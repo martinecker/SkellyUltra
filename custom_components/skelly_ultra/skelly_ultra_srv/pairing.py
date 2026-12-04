@@ -393,17 +393,9 @@ class Pairing:
     ) -> bool:
         """Pair and trust a Bluetooth device by MAC address using D-Bus agent.
 
-        This method registers a D-Bus agent to handle PIN code requests,
-        then initiates pairing with the device. If not running as root,
-        it will attempt to use sudo to elevate privileges only for the
-        pairing operation.
-
-        Note: Some devices (like Animated Skelly) may time out with automated
-        pairing because they don't properly request the PIN from the agent.
-        For such devices, manual pairing may be required:
-            bluetoothctl
-            > pair MAC_ADDRESS
-            > (enter PIN when prompted)
+        As root, registers a D-Bus agent that answers the PIN request and
+        pairs. Otherwise a device already paired on the adapter is only
+        trusted, and pairing runs through sudo (pair_cli).
 
         Args:
             mac: MAC address of the device to pair (format: XX:XX:XX:XX:XX:XX)
@@ -418,10 +410,11 @@ class Pairing:
             hold: Gets the target adapter's lock, held until it closes
 
         Returns:
-            True if pairing and trust successful, False otherwise
+            True (once paired and trusted)
 
         Raises:
-            RuntimeError: If D-Bus not available or pairing fails
+            RuntimeError: If BlueZ, D-Bus or sudo isn't available, no adapter
+                is free, the device isn't found, or pairing fails
         """
         normalized_mac = mac.upper()
         await self._client.refresh_adapters()

@@ -231,20 +231,45 @@ def json_endpoint(
     return decorate
 
 
+# Parts of pair_and_trust_by_* error messages, by the HTTP status they mean
+_PAIRING_ERROR_STATUSES = (
+    # Sudo can't run the pairing helper without a password
+    (403, ("Sudo requires a password",)),
+    # The device isn't there (wrong MAC or name, off, not in pairing mode,
+    # out of range)
+    (
+        404,
+        (
+            "was not discovered",
+            "not found at path",
+            "Could not find device with name",
+        ),
+    ),
+    # Bluetooth itself isn't usable: no BlueZ, D-Bus, sudo or adapter
+    (
+        503,
+        (
+            "BlueZ service not available",
+            "Failed to connect to D-Bus system bus",
+            "sudo command not found",
+            "Bluetooth adapters found",
+            "Ensure Bluetooth hardware is available",
+        ),
+    ),
+)
+
+
 def _pairing_error_status(error: str) -> int:
     """Map a pair_and_trust RuntimeError message to an HTTP status code.
 
-    RuntimeError from bt_manager.pair_and_trust_by_* contains one of:
-    - Device not found
-    - D-Bus not available
-    - Not running as root (and device not paired)
-    - Pairing failed
+    403 when sudo needs a password, 404 when the device isn't found, 503
+    when Bluetooth isn't usable, and 400 for every other failure (pairing
+    refused or timed out, adapters busy or reserved, bad PIN).
     """
-    if "root privileges" in error or "not paired" in error.lower():
-        return 403  # Forbidden
-    if "not available" in error or "not found" in error:
-        return 503  # Service Unavailable
-    return 400  # Bad Request
+    for status, parts in _PAIRING_ERROR_STATUSES:
+        if any(part in error for part in parts):
+            return status
+    return 400
 
 
 def _notifications_error_fields(request: web.Request) -> dict:
@@ -749,7 +774,7 @@ class SkellyUltraServer:
 
     @json_endpoint("connect_by_name")
     async def handle_connect_by_name(self, request: web.Request, data: dict) -> dict:
-        """Handle POST /connect_by_name endpoint.
+        """Handle POST /classic/connect_by_name endpoint.
 
         Expected JSON body:
         {
@@ -794,8 +819,8 @@ class SkellyUltraServer:
     ) -> dict:
         """Shared implementation for pair_and_trust_by_name and pair_and_trust_by_mac.
 
-        Uses D-Bus agent to automatically pair and trust a Bluetooth device.
-        Requires root privileges to register D-Bus agent.
+        Pairs with a D-Bus agent that answers the PIN request: as root
+        directly, otherwise through sudo (see the README).
         """
         pin = check_pin(data.get("pin", "1234"))
         # Goes on to a pairing subprocess that runs as root
@@ -863,15 +888,15 @@ class SkellyUltraServer:
     ) -> dict:
         """Handle POST /classic/pair_and_trust_by_name endpoint.
 
-        Uses D-Bus agent to automatically pair and trust a Bluetooth device by name.
-        Requires root privileges to register D-Bus agent.
+        Pairs and trusts the device found by name, see _pair_and_trust.
 
         Expected JSON body:
         {
             "device_name": "Skelly Speaker",
             "pin": "1234",
             "timeout": 30,  # optional, default 30 seconds
-            "adapter_path": "/org/bluez/hci0"  # optional adapter override
+            "adapter_path": "/org/bluez/hci0",  # optional adapter override
+            "ble_address": "AA:BB:CC:DD:EE:00"  # optional, pair on its BLE adapter
         }
 
         Returns:
@@ -895,15 +920,15 @@ class SkellyUltraServer:
     ) -> dict:
         """Handle POST /classic/pair_and_trust_by_mac endpoint.
 
-        Uses D-Bus agent to automatically pair and trust a Bluetooth device by MAC.
-        Requires root privileges to register D-Bus agent.
+        Pairs and trusts the device, see _pair_and_trust.
 
         Expected JSON body:
         {
             "mac": "AA:BB:CC:DD:EE:FF",
             "pin": "1234",
             "timeout": 30,  # optional, default 30 seconds
-            "adapter_path": "/org/bluez/hci0"  # optional adapter override
+            "adapter_path": "/org/bluez/hci0",  # optional adapter override
+            "ble_address": "AA:BB:CC:DD:EE:00"  # optional, pair on its BLE adapter
         }
 
         Returns:
@@ -1175,9 +1200,9 @@ class SkellyUltraServer:
         Expected JSON body (optional):
         {
             "mac": "optional_device_mac",  # Stop specific device
-            "device_name": "optional_device_name",  # Find by name
-            "all": true  # Stop all (default if no params)
+            "device_name": "optional_device_name"  # Find by name
         }
+        Without mac or device_name, playback stops on all devices.
 
         Returns:
         {
@@ -1213,9 +1238,9 @@ class SkellyUltraServer:
         Expected JSON body (optional):
         {
             "mac": "optional_device_mac",  # Disconnect specific device
-            "device_name": "optional_device_name",  # Find by name
-            "all": true  # Disconnect all (default if no params)
+            "device_name": "optional_device_name"  # Find by name
         }
+        Without mac or device_name, all devices are disconnected.
 
         Returns:
         {
@@ -1597,7 +1622,8 @@ class SkellyUltraServer:
                     "created_at": "2025-11-14T10:00:00",
                     "last_activity": "2025-11-14T10:30:00",
                     "buffer_size": 5,
-                    "is_connected": true
+                    "is_connected": true,
+                    "adapter": "hci0"
                 },
                 ...
             ]
