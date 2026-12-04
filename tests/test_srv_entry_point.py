@@ -234,3 +234,30 @@ def test_a_running_request_does_not_hold_up_the_cleanup(socket_enabled) -> None:
         assert server.process.wait(timeout=15) == 0
     finally:
         server.stop()
+
+
+@pytest.mark.parametrize(
+    "code", ["pass", f"import sys; sys.path.insert(0, {str(SRV_PARENT)!r})"]
+)
+def test_the_integration_folder_does_not_shadow_the_standard_library(code) -> None:
+    # Run from custom_components/skelly_ultra (like -m and run_server.py),
+    # whose select.py would shadow the standard library's select
+    check = (
+        f"{code}; import skelly_ultra_srv, asyncio, os, select, sys; "
+        "from pathlib import Path; "
+        "here = Path.cwd().resolve(); "
+        "first = [Path(p or '.').resolve() for p in sys.path].index(here); "
+        "stdlib = [Path(p or '.').resolve() for p in sys.path].index("
+        "Path(os.__file__).resolve().parent); "
+        "assert first > stdlib, sys.path; "
+        "assert getattr(select, '__file__', '').find(str(here)) < 0, select"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", check],
+        cwd=SRV_PARENT,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
