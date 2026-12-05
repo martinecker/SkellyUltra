@@ -326,6 +326,128 @@ async def test_delete_by_name(hass, setup_integration, device):
     assert sensor(hass, entry, "file_count_received") == "2"
 
 
+async def test_delete_keeps_the_play_order(hass, setup_integration, device):
+    """The device keeps the deleted file's entry ([3, 1] -> [2, 1]), so a
+    disabled file would end up enabled. The others keep their order."""
+    from .conftest import coordinator
+
+    await action(hass, "set_file_order", filenames=["scream.mp3", "hello.mp3"])
+    await action(hass, "delete_file", filename="hello.mp3")
+    assert device.file_names_in_order() == ["scream.mp3"]
+    assert coordinator(hass, setup_integration).data["file_order"] == device.order
+
+
+async def test_delete_keeps_the_order_above_and_below(hass, setup_integration, device):
+    """[3, 2, 1] with 2 deleted: the device makes it [2, 2, 1]."""
+    await action(
+        hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3", "hello.mp3"]
+    )
+    await action(hass, "delete_file", filename="laugh.mp3")
+    assert device.file_names_in_order() == ["scream.mp3", "hello.mp3"]
+
+
+async def test_delete_of_the_last_file_keeps_the_play_order(
+    hass, setup_integration, device
+):
+    """Nothing moves down, but the deleted file's entry stays and dangles."""
+    await action(hass, "set_file_order", filenames=["scream.mp3", "hello.mp3"])
+    await action(hass, "delete_file", filename="scream.mp3")
+    assert device.file_names_in_order() == ["hello.mp3"]
+
+
+async def test_delete_drops_entries_that_pointed_at_nothing(
+    hass, setup_integration, device
+):
+    """An order the upload quirk or an earlier delete left with a duplicate
+    and a dangling entry comes out clean."""
+    device.order = [3, 1, 1, 9]
+    await action(hass, "delete_file", filename="hello.mp3")
+    assert device.file_names_in_order() == ["scream.mp3"]
+
+
+async def test_delete_of_a_disabled_file_writes_no_order(
+    hass, setup_integration, device
+):
+    await action(hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3"])
+    writes = []
+    real_write = device._cmd_AAC9
+    device._cmd_AAC9 = lambda p: (writes.append(p), real_write(p))
+    await action(hass, "delete_file", filename="hello.mp3")
+    assert device.file_names_in_order() == ["scream.mp3", "laugh.mp3"]
+    assert writes == [], "the device's order was already right"
+
+
+async def test_delete_of_the_only_enabled_file(
+    hass, setup_integration, device, caplog
+):
+    """The order can't be set to nothing, so it is left as the device has it."""
+    await action(hass, "set_file_order", filenames=["laugh.mp3"])
+    await action(hass, "delete_file", filename="laugh.mp3")
+    assert [f.name for f in device.files] == ["hello.mp3", "scream.mp3"]
+    assert device.order == [2]
+    assert "the only file in the play order" in caplog.text
+
+
+async def test_delete_leaves_the_order_if_files_moved_unexpectedly(
+    hass, setup_integration, device, caplog
+):
+    """If the files aren't where the renumbering puts them, don't guess."""
+    real_delete = device._cmd_AAC7
+
+    def delete_and_swap(p):
+        real_delete(p)
+        device.files[0].name, device.files[1].name = (
+            device.files[1].name,
+            device.files[0].name,
+        )
+
+    device._cmd_AAC7 = delete_and_swap
+    await action(hass, "delete_file", filename="hello.mp3")
+    assert device.order == [1, 1, 2]
+    assert "isn't at index" in caplog.text
+
+
+async def test_delete_leaves_the_order_if_the_list_cant_be_read(
+    hass, setup_integration, device, caplog
+):
+    """A file that starts playing right after the delete stops the list
+    from being read; the order isn't written from the old list then."""
+    from .conftest import coordinator
+
+    coord = coordinator(hass, setup_integration)
+    real_delete = device._cmd_AAC7
+
+    def delete_then_play(p):
+        real_delete(p)
+        coord.mark_playback_active(30)
+
+    device._cmd_AAC7 = delete_then_play
+    await action(hass, "delete_file", filename="hello.mp3")
+    coord.mark_playback_inactive()
+    assert device.order == [1, 1, 2]
+    assert "Couldn't read the file list after deleting" in caplog.text
+
+
+async def test_delete_leaves_the_order_with_unlisted_files(
+    hass, setup_integration, device, caplog
+):
+    """Files in the order that the device doesn't list have no name to
+    write back, so the order is left alone rather than disabling them."""
+    from .conftest import coordinator
+
+    coord = coordinator(hass, setup_integration)
+    real_list = coord.adapter.client.get_file_list
+
+    async def list_without_laugh(*args, **kwargs):
+        return [f for f in await real_list(*args, **kwargs) if f.name != "laugh.mp3"]
+
+    coord.adapter.client.get_file_list = list_without_laugh
+    device.order = [3, 2]
+    await action(hass, "delete_file", filename="hello.mp3")
+    assert device.order == [2, 1]
+    assert "didn't list" in caplog.text
+
+
 async def test_delete_by_index_needs_matching_cluster(hass, setup_integration, device):
     f = device.file("hello.mp3")
     with pytest.raises(HomeAssistantError, match="not found"):

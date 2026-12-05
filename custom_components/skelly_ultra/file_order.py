@@ -92,6 +92,104 @@ async def async_set_file_order(
     return [{"file_index": i, "filename": names.get(i)} for i in file_order]
 
 
+async def async_put_order_right_after_delete(
+    adapter: Any,
+    coordinator: Any,
+    deleted: parser.FileInfoEvent,
+    previous_list: list[parser.FileInfoEvent],
+    previous_order: list[int],
+) -> bool:
+    """Read the file list after a delete and put the play order right.
+
+    A delete moves the files above the deleted one down one index. The
+    device lowers those entries in the play order too, but keeps the deleted
+    file's own entry, which then points at the file that moved into its
+    index, or at nothing. `previous_list` and `previous_order` are the file
+    list and order from before the delete. The other files keep their order
+    and enabled state.
+
+    The caller must hold coordinator.action_lock. Errors are logged, not
+    raised, since the delete itself succeeded. Returns True if the file list
+    was read from the device.
+    """
+    try:
+        file_list = await async_load_file_list_for_change(adapter, coordinator)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning(
+            "Couldn't read the file list after deleting %s, so the play order "
+            "was left as the device set it: %r",
+            deleted.name,
+            err,
+        )
+        return False
+
+    try:
+        old_names = {f.file_index: f.name for f in previous_list}
+        top_index = max(old_names, default=0)
+        by_index = {f.file_index: f for f in file_list}
+        files: list[parser.FileInfoEvent] = []
+        seen: set[int] = set()
+        for old_index in previous_order:
+            if old_index == deleted.file_index or old_index > top_index:
+                # The deleted file, or an entry that pointed at nothing
+                continue
+            if old_index not in old_names:
+                # A file the device didn't list; it has no name to write back
+                _LOGGER.warning(
+                    "The play order holds file %d, which the device didn't "
+                    "list, so the order was left as the device set it after "
+                    "deleting %s",
+                    old_index,
+                    deleted.name,
+                )
+                return True
+            new_index = old_index - 1 if old_index > deleted.file_index else old_index
+            if new_index in seen:
+                continue
+            new_file = by_index.get(new_index)
+            # The files are matched by index, not name, since names needn't
+            # be unique. Check the name so another renumbering than expected
+            # doesn't scramble the order.
+            if new_file is None or new_file.name != old_names[old_index]:
+                _LOGGER.warning(
+                    "After deleting %s, file %d (%s) isn't at index %d, so the "
+                    "play order was left as the device set it",
+                    deleted.name,
+                    old_index,
+                    old_names[old_index],
+                    new_index,
+                )
+                return True
+            seen.add(new_index)
+            files.append(new_file)
+
+        current = coordinator.data.get("file_order") if coordinator.data else None
+        wanted = [f.file_index for f in files]
+        if current is None or current == wanted:
+            return True
+        if not files:
+            # The device can't be told to play nothing
+            _LOGGER.warning(
+                "Deleted %s, the only file in the play order; the device "
+                "reports the order %s",
+                deleted.name,
+                current,
+            )
+            return True
+        _LOGGER.info(
+            "Play order after deleting %s is %s; setting %s",
+            deleted.name,
+            current,
+            wanted,
+        )
+        await async_write_file_order(adapter, coordinator, files)
+    except Exception:
+        _LOGGER.exception(
+            "Failed to put the play order right after deleting %s", deleted.name
+        )
+    return True
+
+
 async def async_write_file_order(
     adapter: Any, coordinator: Any, files: list[parser.FileInfoEvent]
 ) -> list[int]:

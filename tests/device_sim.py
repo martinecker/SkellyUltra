@@ -131,7 +131,9 @@ class FakeSkellyDevice:
 
     def add_file(self, name: str, **kw) -> DeviceFile:
         index = max((f.index for f in self.files), default=0) + 1
-        f = DeviceFile(index=index, cluster=1000 + index * 10, name=name, **kw)
+        # A new cluster even after a delete renumbered the files
+        cluster = max((f.cluster for f in self.files), default=1000) + 10
+        f = DeviceFile(index=index, cluster=cluster, name=name, **kw)
         self.files.append(f)
         self.order.append(index)
         return f
@@ -418,7 +420,13 @@ class FakeSkellyDevice:
             self._notify(b"\xbb\xc7\x01")
             return
         self.files.remove(f)
-        self.order = [i for i in self.order if i != index]
+        # Like the real device: the files above move down one index, and so
+        # do their play order entries, but the deleted file's entry stays
+        # ([8, 7, 1] with 7 deleted -> [7, 7, 1]).
+        for other in self.files:
+            if other.index > index:
+                other.index -= 1
+        self.order = [i - 1 if i > index else i for i in self.order]
         self._notify(b"\xbb\xc7\x00")
 
     # File transfer

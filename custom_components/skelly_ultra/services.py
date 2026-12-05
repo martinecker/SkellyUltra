@@ -20,7 +20,7 @@ from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN
 from .converse import SERVICE_CONVERSE, async_converse
-from .file_order import async_set_file_order
+from .file_order import async_put_order_right_after_delete, async_set_file_order
 from .file_settings import (
     async_edit_file,
     async_load_file_list_for_change,
@@ -439,7 +439,8 @@ async def async_delete_file_service(hass: HomeAssistant, call: ServiceCall) -> N
     Like edit_file, it reads the file list first (so it fails while the
     device plays a file or if the list can't be read, rather than reporting
     "not found"), then deletes the file, waits for the device to confirm,
-    and reads the list again.
+    and reads the list again. Then it puts the play order right, which the
+    device gets wrong on a delete (see async_put_order_right_after_delete).
     """
     adapter, entry_id = get_adapter_from_service_call(hass, call, raise_on_error=True)
 
@@ -456,6 +457,11 @@ async def async_delete_file_service(hass: HomeAssistant, call: ServiceCall) -> N
         async with coordinator.action_lock:
             file_list = await async_load_file_list_for_change(adapter, coordinator)
             file_info = find_file(file_list, filename, file_index, cluster)
+            # Read with the file list; the device gets the order wrong on a
+            # delete, so it is put right afterwards
+            previous_order: list[int] | None = (
+                coordinator.data.get("file_order") if coordinator.data else None
+            )
             _LOGGER.info(
                 "Deleting file '%s' (index=%d, cluster=%d) for entry %s",
                 file_info.name,
@@ -474,7 +480,14 @@ async def async_delete_file_service(hass: HomeAssistant, call: ServiceCall) -> N
                 )
             _LOGGER.info("Deleted file '%s'", file_info.name)
 
-            await coordinator.async_refresh_file_list(lock_held=True)
+            # With no files left there's no order to put right
+            if previous_order is None or len(file_list) == 1:
+                await coordinator.async_refresh_file_list(lock_held=True)
+            else:
+                # Reads the file list again too
+                await async_put_order_right_after_delete(
+                    adapter, coordinator, file_info, file_list, previous_order
+                )
 
     except HomeAssistantError:
         raise
