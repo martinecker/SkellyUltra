@@ -20,7 +20,7 @@ import {
 } from "../api/edit";
 import type { DeviceProfile, FileEntry, LightSettings } from "../api/types";
 import { strings } from "../strings";
-import { sharedStyles } from "../styles";
+import { dialogStyles, sharedStyles } from "../styles";
 
 // Saves the changes; rejects with the error to show
 export type SaveHandler = (
@@ -58,39 +58,8 @@ export class SkEditDialog extends LitElement {
 
 	static styles = [
 		sharedStyles,
+		dialogStyles,
 		css`
-			dialog {
-				box-sizing: border-box;
-				width: min(560px, calc(100vw - 32px));
-				max-height: calc(100vh - 32px);
-				padding: 0;
-				border: none;
-				border-radius: var(--ha-dialog-border-radius, 12px);
-				color: var(--primary-text-color);
-				background: var(--card-background-color, #fff);
-				box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-			}
-
-			dialog[open] {
-				display: flex;
-				flex-direction: column;
-			}
-
-			dialog::backdrop {
-				background: rgba(0, 0, 0, 0.4);
-			}
-
-			@media (max-width: 600px) {
-				dialog {
-					width: 100vw;
-					max-width: 100vw;
-					height: 100%;
-					max-height: 100%;
-					margin: 0;
-					border-radius: 0;
-				}
-			}
-
 			header {
 				padding: 20px 24px 8px;
 			}
@@ -188,7 +157,8 @@ export class SkEditDialog extends LitElement {
 				object-fit: contain;
 			}
 
-			.choices + fieldset {
+			.choices + fieldset,
+			.scene-row + fieldset {
 				margin-top: 16px;
 			}
 
@@ -524,7 +494,7 @@ export class SkEditDialog extends LitElement {
 		const known = profile.light_scenes.some((s) => s.value === scene);
 		return html`
 			<h3><label for="light-scene">${strings.lightScene}</label></h3>
-			<div class="inline">
+			<div class="inline scene-row">
 				<select
 					id="light-scene"
 					class="scene"

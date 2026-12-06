@@ -1,7 +1,7 @@
 import { css, html, LitElement } from "lit";
 import { query, state } from "lit/decorators.js";
 import { strings } from "../strings";
-import { sharedStyles } from "../styles";
+import { dialogSurfaceStyles, sharedStyles } from "../styles";
 
 export interface ConfirmOptions {
 	title: string;
@@ -20,19 +20,11 @@ export class SkConfirm extends LitElement {
 
 	static styles = [
 		sharedStyles,
+		dialogSurfaceStyles,
 		css`
 			dialog {
 				max-width: min(400px, calc(100vw - 32px));
 				padding: 24px;
-				border: none;
-				border-radius: var(--ha-dialog-border-radius, 12px);
-				color: var(--primary-text-color);
-				background: var(--card-background-color, #fff);
-				box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-			}
-
-			dialog::backdrop {
-				background: rgba(0, 0, 0, 0.4);
 			}
 
 			h2 {

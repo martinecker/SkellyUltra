@@ -235,6 +235,11 @@ export class SkLiveControls extends LitElement {
 				gap: 8px;
 			}
 
+			.scene-row + .lights,
+			.scene-hint + .lights {
+				margin-top: 8px;
+			}
+
 			fieldset {
 				margin: 0;
 				padding: 4px 10px 8px;

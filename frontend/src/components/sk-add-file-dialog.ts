@@ -24,7 +24,7 @@ import { messageStem, type TtsSpeech } from "../api/tts";
 import type { DeviceProfile, FileEntry, TransferSettings } from "../api/types";
 import type { HomeAssistant } from "../ha-types";
 import { strings } from "../strings";
-import { sharedStyles } from "../styles";
+import { dialogStyles, sharedStyles } from "../styles";
 import type { MediaPickDetail } from "./sk-media-browser";
 import type { SkTtsForm, TtsChangeDetail } from "./sk-tts-form";
 
@@ -87,39 +87,8 @@ export class SkAddFileDialog extends LitElement {
 
 	static styles = [
 		sharedStyles,
+		dialogStyles,
 		css`
-			dialog {
-				box-sizing: border-box;
-				width: min(560px, calc(100vw - 32px));
-				max-height: calc(100vh - 32px);
-				padding: 0;
-				border: none;
-				border-radius: var(--ha-dialog-border-radius, 12px);
-				color: var(--primary-text-color);
-				background: var(--card-background-color, #fff);
-				box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
-			}
-
-			dialog[open] {
-				display: flex;
-				flex-direction: column;
-			}
-
-			dialog::backdrop {
-				background: rgba(0, 0, 0, 0.4);
-			}
-
-			@media (max-width: 600px) {
-				dialog {
-					width: 100vw;
-					max-width: 100vw;
-					height: 100%;
-					max-height: 100%;
-					margin: 0;
-					border-radius: 0;
-				}
-			}
-
 			header {
 				padding: 20px 24px 0;
 			}
