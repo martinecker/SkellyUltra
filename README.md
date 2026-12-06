@@ -971,7 +971,7 @@ data:
 
 #### Set File Order Service
 
-Choose which files are enabled for playback and in what order, like the checkboxes and drag-and-drop in the web controller's file list. Files you leave out are disabled. At least one file must be enabled.
+Choose which files are enabled for playback and in what order, like the checkboxes and drag-and-drop in the web controller's file list. Files you leave out are disabled. At least one and at most 10 files can be enabled.
 
 ```yaml
 service: skelly_ultra.set_file_order
@@ -998,13 +998,16 @@ file_order:
 - Give the files by `filenames` or by `file_indices` (as in the file list), not both, and list each file once
 - The device must be connected and not playing a file, since the file list can't be read during playback
 - The **File Order** sensor is updated with the new order
+- **At most 10 files.** The Skelly stores its play order just before its live settings, and an 11th entry overwrites them: after the next restart its lights, movement and MODE button stop working. The action refuses longer orders, the panel won't tick an 11th file, and an upload with 10 enabled puts the new file first and disables the last one
+- If a Skelly already reports more than 10 (written by an older version or another tool), a **Repairs** issue appears, and the panel shows a **Fix play order** button. Both keep the first 10 files, disable the rest and send the live lights and eye icon again; set the movement again if it stays off. Any play order change that brings the order down to 10 sends the live settings again too, and the issue stays (across restarts) until that has worked
 
 #### Websocket API for a File Manager UI
 
-For a dashboard card or panel, these websocket commands return everything needed to show and edit the files on a device. They only read; changes go through the actions above (`send_file`, `edit_file`, `set_file_order`, `delete_file`).
+For a dashboard card or panel, these websocket commands return everything needed to show and edit the files on a device. Changes go through the actions above (`send_file`, `edit_file`, `set_file_order`, `delete_file`); the one command that changes the device is `skelly_ultra/files/shorten_play_order`, which repairs a too-long play order.
 
 - `skelly_ultra/files/list`: returns the payload once. Pass `refresh: true` to read the file list from the device first (skipped while it's disconnected or playing a file).
 - `skelly_ultra/files/subscribe`: sends the payload right away and again whenever it changes (file list, play order, free storage, availability, upload progress).
+- `skelly_ultra/files/shorten_play_order`: cuts a play order longer than the Skelly holds to its first 10 files and sends the live lights and eye icon again (the fix of the Repairs issue). Returns `{file_order: [...]}`.
 - `skelly_ultra/devices/list`: lists the loaded Skellies (`entry_id`, `device_id`, `name`, `type`, `available`, `upload_target`), for a device picker. Unlike Home Assistant's device registry commands, users who aren't admins can use it too.
 
 The files commands take `entry_id` or `device_id`, or neither if you have only one Skelly.
@@ -1029,6 +1032,9 @@ unloaded: false
 available: true
 capacity: {free_kb: 4000, file_count_reported: 3}
 file_order: [3, 1]  # file indices of the enabled files, in play order
+file_order_length: 2  # entries the device reports; file_order holds at most 11
+max_play_order_length: 10  # more corrupts the live settings
+play_order_repair_needed: false  # a too-long order was seen; live settings not sent again yet
 files:
   - name: hello.mp3
     file_index: 1

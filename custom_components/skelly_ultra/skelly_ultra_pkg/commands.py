@@ -517,16 +517,21 @@ def set_file_order(total: int, index: int, file_serial: int, filename: str) -> b
     """Set a file's position in the play order (AAC9).
 
     Args:
-        total: Count of enabled files in the play order
+        total: Count of enabled files in the play order, at most
+            MAX_PLAY_ORDER_LENGTH
         index: 1-indexed position of this file within the play order
         file_serial: Device-assigned serial of the file
         filename: Filename to address (required, length-prefixed like the
             other per-file setting commands)
     """
-    if not 0 <= total <= 0xFF:
-        raise ValueError(f"Total must be between 0 and 255, got {total}")
-    if not 0 <= index <= 0xFF:
-        raise ValueError(f"Index must be between 0 and 255, got {index}")
+    # More than MAX_PLAY_ORDER_LENGTH entries overwrite the device's live
+    # settings in flash, so such a frame is never built
+    if not 0 <= total <= const.MAX_PLAY_ORDER_LENGTH:
+        raise ValueError(
+            f"Total must be between 0 and {const.MAX_PLAY_ORDER_LENGTH}, got {total}"
+        )
+    if not 0 <= index <= total:
+        raise ValueError(f"Index must be between 0 and {total}, got {index}")
     if not 0 <= file_serial <= 0xFFFF:
         raise ValueError(
             f"File serial must be between 0 and {0xFFFF}, got {file_serial}"

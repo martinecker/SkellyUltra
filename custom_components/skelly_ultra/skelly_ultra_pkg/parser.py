@@ -112,7 +112,13 @@ class CapacityEvent:
 
 @dataclass
 class FileOrderEvent:
+    # The serials the reply holds, in play order
     file_indices: list[int]
+    # How many files the play order has, as the device reports it. The reply
+    # has room for at most 11 serials, so with more than that file_indices
+    # is shorter. More than MAX_PLAY_ORDER_LENGTH means the order was written
+    # too long and the device's live settings are likely broken.
+    count: int = 0
 
 
 @dataclass
@@ -196,6 +202,22 @@ def _parse_lights(hexstr: str, offset: int, count: int = 6) -> list[LightInfo]:
             ),
         )
     return lights
+
+
+def _parse_file_order(data: bytes) -> FileOrderEvent:
+    """Parse BBD1: `BB D1 <count> <serial u16>... <pad> <crc>`.
+
+    The device always sends 27 bytes: zero padding fills a short order, and a
+    longer one is cut after 11 serials. The last byte is the CRC, so it is
+    never read as part of a serial.
+    """
+    count = data[2] if len(data) > 2 else 0
+    body = data[3:-1]  # without the CRC
+    entries = min(count, len(body) // 2)
+    file_indices = [
+        int.from_bytes(body[i * 2 : i * 2 + 2], "big") for i in range(entries)
+    ]
+    return FileOrderEvent(file_indices=file_indices, count=count)
 
 
 def parse_notification(
@@ -338,12 +360,7 @@ def parse_notification(
         )
 
     if hexstr.startswith(const.RESP_FILE_ORDER):
-        count = int(hexstr[4:6], 16)
-        data_str = hexstr[6:]
-        if len(data_str) < count * 4:
-            count = len(data_str) // 4
-        file_indices = [int(data_str[i * 4 : i * 4 + 4], 16) for i in range(count)]
-        return FileOrderEvent(file_indices=file_indices)
+        return _parse_file_order(bytes(data))
 
     if hexstr.startswith(const.RESP_FILE_INFO):
         file_index = int(hexstr[4:8], 16)

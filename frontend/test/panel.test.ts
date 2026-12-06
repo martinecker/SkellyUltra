@@ -1519,6 +1519,94 @@ describe("panel", () => {
 			file_order: [1, 2, 3],
 		};
 
+		it("can't enable more files than the Skelly holds", async () => {
+			const four: FilesPayload = {
+				...three,
+				files: [1, 2, 3, 4].map((file_index) => ({
+					...idlePayload.files[0],
+					name: `f${file_index}.mp3`,
+					file_index,
+				})),
+				file_order_length: 3,
+				max_play_order_length: 3,
+			};
+			const { hass } = fakeHass(one, four);
+			const panel = await showPanel(hass);
+			expect(checkbox(panel, 4).disabled).toBe(true);
+			expect(checkbox(panel, 4).title).toBe(
+				"At most 3 files can be enabled. Disable one first.",
+			);
+			expect(checkbox(panel, 1).disabled).toBe(false);
+			expect(table(panel).querySelector(".enabled-count")?.textContent).toBe(
+				"3/3",
+			);
+
+			// With one taken out, the fourth can go in again
+			await click(panel, 1);
+			expect(checkbox(panel, 4).disabled).toBe(false);
+			expect(table(panel).querySelector(".enabled-count")?.textContent).toBe(
+				"2/3",
+			);
+			panel.remove();
+		});
+
+		it("warns of a too-long play order and fixes it", async () => {
+			const messages = toasts();
+			const indices = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+			const long: FilesPayload = {
+				...idlePayload,
+				files: indices.map((file_index) => ({
+					...idlePayload.files[0],
+					name: `f${file_index}.mp3`,
+					file_index,
+				})),
+				// The reply holds the first 11 of the 12
+				file_order: indices,
+				file_order_length: 12,
+				max_play_order_length: 10,
+			};
+			const { hass } = fakeHass(one, long);
+			const panel = await showPanel(hass);
+			expect(text(panel)).toContain(
+				"This Skelly has 12 files in its play order, but it holds at most 10.",
+			);
+			// Only the fix may change the order
+			expect(checkbox(panel, 1).disabled).toBe(true);
+			expect(checkbox(panel, 1).title).toContain("Fix play order");
+			const fix = view(panel).querySelector(
+				"button.shorten",
+			) as HTMLButtonElement;
+			fix.click();
+			await settle(panel);
+			expect(hass.callWS).toHaveBeenCalledWith({
+				type: "skelly_ultra/files/shorten_play_order",
+				device_id: DEVICE_ID,
+			});
+			expect(messages.at(-1)).toContain("Play order cut to 10 files");
+			panel.remove();
+		});
+
+		it("still offers the fix after the order was cut", async () => {
+			const { hass } = fakeHass(one, {
+				...three,
+				file_order_length: 3,
+				play_order_repair_needed: true,
+			});
+			const panel = await showPanel(hass);
+			expect(text(panel)).toContain("haven't been sent again yet");
+			expect(view(panel).querySelector("button.shorten")).not.toBeNull();
+			// The order fits, so it can be changed
+			expect(checkbox(panel, 1).disabled).toBe(false);
+			panel.remove();
+		});
+
+		it("shows no warning for a play order the Skelly holds", async () => {
+			const { hass } = fakeHass(one, three);
+			const panel = await showPanel(hass);
+			expect(view(panel).querySelector(".order-too-long")).toBeNull();
+			panel.remove();
+		});
+
 		it("puts a file in the play order with its checkbox, after a pause", async () => {
 			const { hass, send } = fakeHass(one);
 			const panel = await showPanel(hass);

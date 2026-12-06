@@ -293,8 +293,12 @@ The tail is told apart by where the `5C 55` name marker sits:
 
 | Offset | Field |
 |---|---|
-| 2 | Count |
-| 3… | Count × serial u16, in play order |
+| 2 | Count: the true length of the play order |
+| 3–24 | Up to 11 serials u16, in play order; zero padding after the last |
+| 25 | 0 |
+| 26 | CRC |
+
+The reply is always 27 bytes. With more than 11 entries only the first 11 serials fit, and the count byte still holds the real length. Read `min(count, 11)` serials and never the CRC: on Santa (Ultra v68) with 14 entries the CRC byte happened to equal a real serial, and a parser reading `count` entries added it as file 4.
 
 ### BBD2 capacity
 
@@ -435,10 +439,17 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - To write an order, send one C9 per enabled file. The app does this in a tight loop when the user reorders, or one every 100 ms after a delete, then reads D1 back.
 - An **empty order** is a single C9 with total 0, position 0, serial 0 and the name `"0"`.
 
+**At most 10 entries.** The device stores the play order in flash just before its live settings. Position 11 and up is written over them (tested on Ultra v68, 2026-12-06; 11 corrupts, 10 is safe):
+- After the next power-up the eyes go black after about 2 s, the lights and movement stay off, and the MODE LED and button are dead. BLE, audio and the file list keep working.
+- BBE1 then reports nonsense (light modes and color cycle such as `0x33`, an unknown eye icon), and per-channel light writes don't recover a bad mode byte.
+- **Repair:** write an order of 10 or fewer, then send all live settings again: every light channel with a valid mode and color cycle 0 or 1 (F1, or F2–F6 per channel), the eye icon (F9) and the movement. No power cycle is needed.
+- The app never writes more than 10: its play list refuses an 11th file ("Add no more than ten sounds"). This integration and the web controller refuse too, and offer the repair when a device reports more than 10.
+
 **After an upload of a new file**, the firmware rewrites the order wrongly: from `[3, 1]` it makes `[4, 1, 1]`.
 - The first previously enabled file is lost, and the last one is listed twice.
+- With 10 files enabled it leaves the order alone, and the new file stays disabled.
 - Overwrites leave the order alone.
-- The app doesn't fix this. This integration writes `[new] + previous order` instead.
+- The app doesn't fix this. This integration writes `[new] + previous order` instead, without the last file when that would make 11. Since the order is the same after a new upload at 10 and after an overwrite, it tells them apart by the file count (D2).
 
 ## 12. Playback, delete and format
 
@@ -500,6 +511,7 @@ The app asks LAME for 16 kbps; LAME raises it to 32, the lowest bitrate MPEG-1 a
 | **Long file names** | A name over 33 characters, `.mp3` included, uploads with every reply OK, but the file never shows up in D0. |
 | **Overwriting** | Uploading a file under an existing name replaces it. The device resets that file's movement, eye and light settings to defaults. |
 | **New file and the play order** | Uploading a new file garbles the play order ([§11](#11-play-order)). |
+| **Play order over 10** | Play order positions past 10 overwrite the live settings in flash ([§11](#11-play-order)). |
 | **Settings after power-up** | After a power-up the device may show a different look than it reports in BBE1, until the first light write. This integration's "HA controls settings" option sends the live settings on every connect for that reason. |
 | **Show mode** | With show (demo) mode on (BBE0 byte 20), the device plays its demo. The app doesn't upload then, and this integration asks for normal mode. Holding the device's button for about 10 s leaves show mode. |
 | **Stray file info** | A BBD0 can arrive outside a D0 listing, and a listing's total can change midway when files change. Clients should start a listing over when the total changes. |

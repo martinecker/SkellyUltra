@@ -18,6 +18,7 @@ from .data import SkellyConfigEntry, SkellyData, get_skelly_data, skelly_entries
 from .frontend import async_setup_frontend, async_update_panel
 from .helpers import DeviceLoggerAdapter, get_device_info, get_device_name
 from .perform import PerformManager, async_remove_perform_history
+from .play_order_issue import async_remove_play_order_issue
 from .services import register_services, unregister_services
 from .settings_sync import async_remove_settings
 from .websocket_api import async_end_file_subscriptions, async_setup_websocket_api
@@ -260,3 +261,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete data stored for a removed config entry."""
     await async_remove_perform_history(hass, entry.entry_id)
     await async_remove_settings(hass, entry.entry_id)
+    async_remove_play_order_issue(hass, entry.entry_id)

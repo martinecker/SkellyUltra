@@ -29,10 +29,15 @@ from .const import (
 from .file_settings import LightSettings
 from .helpers import DeviceLoggerAdapter, files_updated_signal, get_device_profile
 from .live_light_scene import track_live_custom_colors
+from .play_order_issue import (
+    async_play_order_overflow,
+    async_update_play_order_issue,
+)
 from .playback_guard import PlaybackGuard
 from .settings_sync import SettingsSync
 from .skelly_ultra_pkg import parser
 from .skelly_ultra_pkg.client import ConnectionLostError
+from .skelly_ultra_pkg.constants import MAX_PLAY_ORDER_LENGTH
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -83,6 +88,10 @@ class SkellyCoordinator(DataUpdateCoordinator):
         self._file_list: list[Any] = []
         # Set while the file list is read from the device, for a UI
         self._file_list_loading = False
+        # The longest play order the device reported over MAX_PLAY_ORDER_LENGTH
+        # since its live settings were last sent again, or 0. Kept in the
+        # repair issue across restarts.
+        self._play_order_overflow = async_play_order_overflow(hass, entry.entry_id)
         self._initial_update_done = False
         self._data_counters: dict[str, int] = {}
         # Firmware version number (e.g. 68 for v68), read on every connect;
@@ -430,7 +439,7 @@ class SkellyCoordinator(DataUpdateCoordinator):
             self._logger.debug("Loaded %d files from device", len(self._file_list))
 
             # Also fetch file order and capacity to get updated device state
-            file_order = await self.adapter.client.get_file_order(timeout=5.0)
+            order = await self.adapter.client.get_file_order(timeout=5.0)
             cap = await self.adapter.client.get_capacity(timeout=5.0)
 
             # Extract capacity info
@@ -442,7 +451,7 @@ class SkellyCoordinator(DataUpdateCoordinator):
                 updated_data = {
                     **self.data,
                     "file_count_received": len(self._file_list),
-                    "file_order": file_order,
+                    **self._file_order_data(order),
                     "capacity_kb": capacity_kb,
                     "file_count_reported": file_count_reported,
                 }
@@ -466,9 +475,53 @@ class SkellyCoordinator(DataUpdateCoordinator):
         Unlike async_refresh_file_list, this only reads the order. The caller
         must hold action_lock. Errors from the device are passed on.
         """
-        file_order = await self.adapter.client.get_file_order(timeout=5.0)
-        self.async_merge_data({"file_order": file_order})
-        return file_order
+        order = await self.adapter.client.get_file_order(timeout=5.0)
+        self.async_merge_data(self._file_order_data(order))
+        return order.file_indices
+
+    def _file_order_data(self, order: parser.FileOrderEvent) -> dict[str, Any]:
+        """Return the data keys for a play order reply; raise or clear its issue.
+
+        file_order holds the serials the reply holds; file_order_length says
+        how many the order really has, which is more when the order was
+        written too long (PROTOCOL.md, section 11).
+        """
+        if order.count > MAX_PLAY_ORDER_LENGTH:
+            self._play_order_overflow = max(self._play_order_overflow, order.count)
+        self._update_play_order_issue(order.count)
+        return {
+            "file_order": list(order.file_indices),
+            "file_order_length": order.count,
+        }
+
+    @property
+    def live_settings_need_repair(self) -> bool:
+        """Return True if a too-long play order may have broken the live settings.
+
+        Stays True after the order is cut, until the live settings are sent
+        again (async_live_settings_repaired).
+        """
+        return self._play_order_overflow > 0
+
+    @callback
+    def async_live_settings_repaired(self, settings: dict[str, Any]) -> None:
+        """Note the live settings sent again after a too-long order.
+
+        settings holds the "lights" and "eye_icon" sent, in the data format.
+        """
+        self._play_order_overflow = 0
+        self._update_play_order_issue(0)
+        # Also tells the UI that the repair is done
+        self.async_merge_data(settings)
+
+    def _update_play_order_issue(self, length: int) -> None:
+        async_update_play_order_issue(
+            self.hass,
+            self._entry.entry_id,
+            self._entry.title or "Skelly Ultra",
+            self._play_order_overflow,
+            length,
+        )
 
     @property
     def playback_active(self) -> bool:
@@ -644,7 +697,7 @@ class SkellyCoordinator(DataUpdateCoordinator):
                             vol,
                             live_name,
                             cap,
-                            file_order,
+                            file_order_reply,
                         ) = results
                 except ConnectionLostError as ex:
                     raise UpdateFailed("Device disconnected during polling") from ex
@@ -733,8 +786,9 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     "eye_icon": eye,
                     # action is a bitfield where bit 0 = head, bit 1 = arm, bit 2 = torso
                     "action": action,
-                    # file_order is a list of integers representing playback order
-                    "file_order": file_order,
+                    # file_order: the serials of the enabled files, in play
+                    # order; file_order_length: how many the device reports
+                    **self._file_order_data(file_order_reply),
                     # pin_code is the Bluetooth pairing PIN (e.g., "1234")
                     "pin_code": pin_code,
                     # Firmware version as shown, e.g. "v68"; read on connect

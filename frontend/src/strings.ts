@@ -97,6 +97,21 @@ export const strings = {
 	enableTitle: "Add to the play order, at the end",
 	disableTitle: "Take out of the play order",
 	lastEnabled: "At least one file must stay in the play order",
+	orderFull: (max: number) =>
+		`At most ${max} files can be enabled. Disable one first.`,
+	orderTooLongLocked: "Too many files are enabled: use Fix play order first",
+	enabledCount: (count: number, max: number) => `Enabled ${count}/${max}`,
+	orderTooLong: (length: number, max: number) =>
+		`This Skelly has ${length} files in its play order, but it holds at most ${max}. The extra entries overwrite its live settings, so its lights, movement and MODE button can stop working after a restart.`,
+	orderRepairNeeded:
+		"This Skelly's play order was longer than it holds, which overwrote its live settings, and they haven't been sent again yet.",
+	shortenOrder: "Fix play order",
+	shortenOrderTitle: (max: number) =>
+		`Keep the first ${max} files enabled and send the live lights and eye icon again`,
+	shortenOrderDone: (max: number) =>
+		`Play order cut to ${max} files and live settings sent. Set the movement again if it stays off.`,
+	shortenOrderFailed: (message: string) =>
+		`Couldn't fix the play order: ${message}`,
 	namelessFile: "A file without a name can't be put in the play order",
 	namelessInOrder:
 		"This file has no name, so the Skelly can't order it: any change to the play order takes it out",

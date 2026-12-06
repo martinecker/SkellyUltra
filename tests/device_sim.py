@@ -17,7 +17,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from custom_components.skelly_ultra.skelly_ultra_pkg import commands
-from custom_components.skelly_ultra.skelly_ultra_pkg.constants import LightScene
+from custom_components.skelly_ultra.skelly_ultra_pkg.constants import (
+    MAX_PLAY_ORDER_LENGTH,
+    LightScene,
+)
 
 CHANNELS = 6
 
@@ -100,6 +103,8 @@ class FakeSkellyDevice:
         self.action = 0
         self.eye_icon = 1
         self.lights = _lights()
+        # Set once a play order position past MAX_PLAY_ORDER_LENGTH arrives
+        self.live_settings_corrupted = False
         self.files: list[DeviceFile] = []
         # Play order: device serials of the enabled files, in order
         self.order: list[int] = []
@@ -304,9 +309,13 @@ class FakeSkellyDevice:
             )
             self._notify(frame)
 
+    # The real reply is always 27 bytes: count, at most 11 serials, zero
+    # padding, CRC. The count byte holds the true length even past 11.
     def _cmd_AAD1(self, p):
-        frame = b"\xbb\xd1" + bytes([len(self.order)])
-        frame += b"".join(i.to_bytes(2, "big") for i in self.order)
+        frame = b"\xbb\xd1" + bytes([len(self.order) & 0xFF])
+        frame += b"".join(i.to_bytes(2, "big") for i in self.order[:11])
+        frame = frame.ljust(26, b"\x00")
+        frame += bytes.fromhex(commands.crc8(frame))
         self._notify(frame)
 
     def _cmd_AAD2(self, p):
@@ -403,6 +412,12 @@ class FakeSkellyDevice:
         total, index, serial = p[0], p[1], int.from_bytes(p[2:4], "big")
         f = next(f for f in self.files if f.index == serial)
         assert f.name == self._name_after(p, 4)
+        if index > MAX_PLAY_ORDER_LENGTH:
+            # Real firmware writes position 11+ over the live settings in
+            # flash (lights, movement, eye icon): see PROTOCOL.md.
+            self.live_settings_corrupted = True
+            for light in self.lights:
+                light.effect_mode, light.color_cycle = 0x33, 0x33
         if index == 1:
             self._pending_order = []
         self._pending_order.append((index, serial))
@@ -478,17 +493,23 @@ class FakeSkellyDevice:
             existing.action, existing.eye_icon, existing.lights = 0, 1, _lights()
             existing.scene = LightScene.CUSTOM
         else:
+            full = len(self.order) >= MAX_PLAY_ORDER_LENGTH
             new = self.add_file(name, data=data)
-            # Like the real device: a new file goes first in the play order,
-            # but only the last entry moves down, so the first one is lost
-            # and the last one is listed twice ([3, 1] -> [4, 1, 1]).
-            order = self.order[:-1]
-            if order:
-                order.append(order[-1])
-                order[0] = new.index
+            if full:
+                # With 10 enabled the real device leaves the order alone and
+                # the new file stays disabled.
+                self.order.remove(new.index)
             else:
-                order = [new.index]
-            self.order = order
+                # Like the real device: a new file goes first in the play
+                # order, but only the last entry moves down, so the first one
+                # is lost and the last one is listed twice ([3, 1] -> [4, 1, 1]).
+                order = self.order[:-1]
+                if order:
+                    order.append(order[-1])
+                    order[0] = new.index
+                else:
+                    order = [new.index]
+                self.order = order
         self._upload = None
         self._notify(b"\xbb\xc3\x00")
 

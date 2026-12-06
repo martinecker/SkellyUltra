@@ -12,7 +12,12 @@ import {
 	setFileOrder,
 	stopFile,
 } from "../api/actions";
-import { formatFree, orderedFiles, refreshFiles } from "../api/files";
+import {
+	formatFree,
+	orderedFiles,
+	refreshFiles,
+	shortenPlayOrder,
+} from "../api/files";
 import { FilesSubscription } from "../api/files-subscription";
 import {
 	enabledIndices,
@@ -106,6 +111,8 @@ export class SkSkellyFiles extends LitElement {
 	// busyKey()s of files with an action in progress
 	@state() private _busy: ReadonlySet<string> = new Set();
 	@state() private _refreshing = false;
+	// The too-long play order is being cut
+	@state() private _shortening = false;
 	@state() private _cancelling = false;
 	// The play order the table shows until the Skelly reports it
 	@state() private _order?: PendingOrder;
@@ -224,7 +231,8 @@ export class SkSkellyFiles extends LitElement {
 			}
 
 			button.refresh,
-			button.add {
+			button.add,
+			button.shorten {
 				display: inline-flex;
 				align-items: center;
 				gap: 4px;
@@ -249,7 +257,8 @@ export class SkSkellyFiles extends LitElement {
 			}
 
 			button.refresh:disabled,
-			button.add:disabled {
+			button.add:disabled,
+			button.shorten:disabled {
 				color: var(--disabled-text-color, #999);
 				cursor: default;
 			}
@@ -268,6 +277,17 @@ export class SkSkellyFiles extends LitElement {
 
 			.notice {
 				margin: 8px 0;
+			}
+
+			.order-too-long {
+				display: flex;
+				flex-wrap: wrap;
+				align-items: center;
+				gap: 8px;
+			}
+
+			button.shorten {
+				padding: 4px 12px;
 			}
 
 			.notice.reading {
@@ -365,6 +385,7 @@ export class SkSkellyFiles extends LitElement {
 					: nothing
 			}
 			${this._renderSmallChunks(live, payload)}
+			${this._renderOrderTooLong(live, payload, reading || transferring)}
 			${
 				payload
 					? html`<sk-live-controls
@@ -416,6 +437,7 @@ export class SkSkellyFiles extends LitElement {
 							?narrow=${this.compact}
 							?details=${this.details}
 							?ordering=${this._orderSaving === payload.entry_id}
+							.maxEnabled=${payload.max_play_order_length}
 							@sk-order=${this._onOrder}
 							@sk-order-drag=${this._onOrderDrag}
 							@sk-play=${this._onPlay}
@@ -470,6 +492,58 @@ export class SkSkellyFiles extends LitElement {
 		return html`<p class="notice warning small-chunks">
 			${strings.smallChunksNotice(chunk.auto)}
 		</p>`;
+	}
+
+	// A play order longer than the Skelly holds was written (by an older
+	// version or another tool): it has overwritten the live settings
+	private _renderOrderTooLong(
+		live: boolean,
+		payload: FilesPayload | undefined,
+		busy: boolean,
+	) {
+		if (!live || !payload) {
+			return nothing;
+		}
+		const max = payload.max_play_order_length;
+		const tooLong = payload.file_order_length > max;
+		if (!tooLong && !payload.play_order_repair_needed) {
+			return nothing;
+		}
+		return html`<div class="notice warning order-too-long" role="alert">
+			<span>
+				${
+					tooLong
+						? strings.orderTooLong(payload.file_order_length, max)
+						: strings.orderRepairNeeded
+				}
+			</span>
+			<button
+				class="shorten"
+				title=${strings.shortenOrderTitle(max)}
+				?disabled=${!payload.available || busy || this._shortening}
+				@click=${this._shortenOrder}
+			>
+				${strings.shortenOrder}
+			</button>
+		</div>`;
+	}
+
+	private async _shortenOrder() {
+		const device = this.device;
+		const max = this._payload?.max_play_order_length;
+		if (!this.hass || !device || this._shortening || max === undefined) {
+			return;
+		}
+		this._shortening = true;
+		try {
+			// The new order arrives through the subscription as well
+			await shortenPlayOrder(this.hass, targetOf(device));
+			this._toast(strings.shortenOrderDone(max));
+		} catch (err) {
+			this._toast(strings.shortenOrderFailed(errorMessage(err)));
+		} finally {
+			this._shortening = false;
+		}
 	}
 
 	private _renderStorage(payload: FilesPayload) {

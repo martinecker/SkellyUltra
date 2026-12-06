@@ -25,12 +25,14 @@ from homeassistant.components import websocket_api
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry as dr, entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .const import CONF_DEVICE_TYPE, DEVICE_TYPE_SKELLY, DOMAIN
-from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH
+from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH, MAX_PLAY_ORDER_LENGTH
 from .data import SkellyNotFoundError, get_skelly_data, skelly_data, skelly_entries
+from .file_order import async_shorten_play_order
 from .helpers import (
     MAX_UI_EFFECT_SPEED,
     device_speed_to_ui,
@@ -87,6 +89,7 @@ async def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_list_files)
     websocket_api.async_register_command(hass, ws_subscribe_files)
     websocket_api.async_register_command(hass, ws_list_devices)
+    websocket_api.async_register_command(hass, ws_shorten_play_order)
 
     if IMAGE_DIR.is_dir():
         hass.data[_IMAGE_VERSIONS_KEY] = await hass.async_add_executor_job(
@@ -466,6 +469,14 @@ def build_files_payload(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, An
             "file_count_reported": data.get("file_count_reported"),
         },
         "file_order": file_order,
+        # How many entries the device reports in its play order. More than
+        # max_play_order_length means its live settings may be corrupted,
+        # and file_order lists only the first 11.
+        "file_order_length": data.get("file_order_length", len(file_order)),
+        "max_play_order_length": MAX_PLAY_ORDER_LENGTH,
+        # A too-long order was seen and the live settings weren't sent
+        # again since (also after the order was cut, if that failed)
+        "play_order_repair_needed": coordinator.live_settings_need_repair,
         "files": [
             _file_payload(profile, f, f.file_index in enabled, light_scenes)
             for f in coordinator.file_list
@@ -521,6 +532,34 @@ async def ws_list_files(
             )
             return
     connection.send_result(msg["id"], _stamped(build_files_payload(hass, entry)))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "skelly_ultra/files/shorten_play_order",
+        **_TARGET_SCHEMA,
+    }
+)
+@websocket_api.async_response
+async def ws_shorten_play_order(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Keep the first files of a too long play order and send the live settings.
+
+    The same fix as the play order repair issue. Returns the new play order.
+    """
+    entry = _resolve_entry(hass, msg)
+    if entry is None:
+        _send_not_found(hass, connection, msg)
+        return
+    try:
+        order = await async_shorten_play_order(hass, entry.entry_id)
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "shorten_failed", str(err))
+        return
+    connection.send_result(msg["id"], {"file_order": order})
 
 
 @websocket_api.websocket_command(

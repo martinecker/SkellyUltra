@@ -992,11 +992,15 @@ class SkellyClient:
         ev = await self._request(commands.query_version(), parser.VersionEvent, timeout)
         return ev.version
 
-    async def get_file_order(self, timeout: float = 2.0) -> list[int]:
-        ev = await self._request(
+    async def get_file_order(self, timeout: float = 2.0) -> parser.FileOrderEvent:
+        """Query the play order: the serials the reply holds and the count.
+
+        The reply holds at most 11 serials; count says how many the order
+        really has.
+        """
+        return await self._request(
             commands.query_file_order(), parser.FileOrderEvent, timeout
         )
-        return ev.file_indices
 
     async def get_eye_icon(self, timeout: float = 2.0) -> int:
         """Query the device live mode and return the eye_icon integer."""

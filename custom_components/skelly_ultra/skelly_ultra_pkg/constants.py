@@ -30,6 +30,13 @@ class LightScene(IntEnum):
 # 34 chars fails.
 MAX_FILENAME_LENGTH = 33
 
+# The device's play order holds at most this many files. A C9 write for
+# position 11 or later overwrites the live settings (lights, eyes, movement)
+# that the device keeps next to the order in flash, so the Skelly boots with
+# them broken. Tested on an Ultra Skelly v68; the DecorPro app caps every model
+# at 10 too. See PROTOCOL.md, section 11.
+MAX_PLAY_ORDER_LENGTH = 10
+
 # ============================================================================
 # COMMAND TAGS (sent TO device)
 # Frames: AA <tag> <payload, padded to 8 bytes> <crc8>. Payload layouts and
@@ -97,7 +104,7 @@ RESP_LIVE_NAME = "BBE6"  # len, classic BT name ASCII
 RESP_VERSION = "BBEE"  # firmware version u8, e.g. 0x44 = v68
 RESP_ENABLE_CLASSIC_BT = "BBFD"  # classic BT on
 RESP_FILE_INFO = "BBD0"  # one file: serial, cluster, total, settings, name
-RESP_FILE_ORDER = "BBD1"  # count, serials u16 in play order
+RESP_FILE_ORDER = "BBD1"  # count, serials u16 in play order; fixed 27-byte frame
 RESP_CAPACITY = "BBD2"  # free KB u32, file count, mode
 
 # Upload replies

@@ -59,6 +59,9 @@ export class SkFileTable extends LitElement {
 	@property({ type: Boolean }) details = false;
 	// The play order is being written: it can't be changed meanwhile
 	@property({ type: Boolean }) ordering = false;
+	// The most files the Skelly can hold in its play order: more are written
+	// over its live settings, so no more can be enabled
+	@property({ type: Number }) maxEnabled = 10;
 
 	private _sortable?: Sortable;
 	// Where the dragged row was, to put it back for Lit (see _onDragEnd)
@@ -365,6 +368,13 @@ export class SkFileTable extends LitElement {
 				accent-color: var(--primary-color);
 			}
 
+			.enabled-count {
+				font-size: 0.75em;
+				font-weight: normal;
+				color: var(--secondary-text-color);
+				white-space: nowrap;
+			}
+
 			input.enabled:disabled {
 				cursor: default;
 			}
@@ -400,8 +410,14 @@ export class SkFileTable extends LitElement {
 				<thead>
 					<tr>
 						<th class="handle-cell"></th>
-						<th class="enabled-cell" title=${strings.columnEnabledTitle}>
+						<th
+							class="enabled-cell"
+							title=${strings.enabledCount(this._enabledCount, this.maxEnabled)}
+						>
 							<span class="visually-hidden">${strings.columnEnabledTitle}</span>
+							<span class="enabled-count" aria-hidden="true"
+								>${this._enabledCount}/${this.maxEnabled}</span
+							>
 						</th>
 						<th class="position">${strings.columnPosition}</th>
 						<th>${strings.columnName}</th>
@@ -611,20 +627,30 @@ export class SkFileTable extends LitElement {
 			this._writable(this._order.filter((i) => i !== file.file_index))
 				.length === 0;
 		const nameless = !enabled && !named;
-		const title = last
-			? strings.lastEnabled
-			: nameless
-				? strings.namelessFile
-				: enabled && !named && !this._orderLocked
-					? strings.namelessInOrder
-					: this._title(enabled ? strings.disableTitle : strings.enableTitle);
+		const full = !enabled && this._enabledCount >= this.maxEnabled;
+		const title =
+			this._tooLong && !this._orderLocked
+				? strings.orderTooLongLocked
+				: last
+					? strings.lastEnabled
+					: nameless
+						? strings.namelessFile
+						: full && !this._orderLocked
+							? strings.orderFull(this.maxEnabled)
+							: enabled && !named && !this._orderLocked
+								? strings.namelessInOrder
+								: this._title(
+										enabled ? strings.disableTitle : strings.enableTitle,
+									);
 		return html`<input
 			type="checkbox"
 			class="enabled"
 			title=${title}
 			aria-label=${strings.enabledLabel(file.name)}
 			.checked=${live(enabled)}
-			?disabled=${this._orderLocked || last || nameless}
+			?disabled=${
+				this._orderLocked || this._tooLong || last || nameless || full
+			}
 			@change=${(ev: Event) =>
 				this._onEnabledChange(
 					ev,
@@ -656,7 +682,13 @@ export class SkFileTable extends LitElement {
 
 	// Rows can't be dragged now
 	private get _dragLocked(): boolean {
-		return this._orderLocked || this._enabledCount < 2;
+		return this._orderLocked || this._tooLong || this._enabledCount < 2;
+	}
+
+	// The Skelly reports a longer play order than it holds: only the
+	// panel's fix may change it, which also sends the live settings again
+	private get _tooLong(): boolean {
+		return this._enabledCount > this.maxEnabled;
 	}
 
 	// The play order (and the other actions) can't be changed now

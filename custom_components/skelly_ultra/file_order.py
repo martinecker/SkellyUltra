@@ -10,16 +10,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
 from .data import skelly_data
-from .file_settings import async_load_file_list_for_change
+from .file_settings import (
+    async_current_light_scene,
+    async_load_file_list_for_change,
+    async_push_live_settings,
+)
 from .skelly_ultra_pkg import parser
+from .skelly_ultra_pkg.constants import MAX_PLAY_ORDER_LENGTH, LightScene
 
 _LOGGER = logging.getLogger(__name__)
 
 # Delay between the per-file order writes, which the device doesn't acknowledge.
 FILE_ORDER_WRITE_DELAY = 0.05
-
-# The count of enabled files is sent as a single byte.
-MAX_ENABLED_FILES = 255
 
 
 def _resolve_files(
@@ -69,9 +71,9 @@ async def async_set_file_order(
     wanted: list[Any] = filenames or file_indices or []
     if not wanted:
         raise HomeAssistantError("At least one file must be enabled")
-    if len(wanted) > MAX_ENABLED_FILES:
+    if len(wanted) > MAX_PLAY_ORDER_LENGTH:
         raise HomeAssistantError(
-            f"At most {MAX_ENABLED_FILES} files can be enabled, got {len(wanted)}"
+            f"At most {MAX_PLAY_ORDER_LENGTH} files can be enabled, got {len(wanted)}"
         )
     duplicates = sorted({str(x) for x in wanted if wanted.count(x) > 1})
     if duplicates:
@@ -163,9 +165,18 @@ async def async_put_order_right_after_delete(
             seen.add(new_index)
             files.append(new_file)
 
+        if len(files) > MAX_PLAY_ORDER_LENGTH:
+            # Only from an order that was written too long before
+            _LOGGER.warning(
+                "The play order had more than %d files; keeping the first %d",
+                MAX_PLAY_ORDER_LENGTH,
+                MAX_PLAY_ORDER_LENGTH,
+            )
+            files = files[:MAX_PLAY_ORDER_LENGTH]
         current = coordinator.data.get("file_order") if coordinator.data else None
         wanted = [f.file_index for f in files]
         if current is None or current == wanted:
+            await async_restore_live_settings_if_needed(adapter, coordinator)
             return True
         if not files:
             # The device can't be told to play nothing
@@ -196,9 +207,20 @@ async def async_write_file_order(
     """Write `files` as the play order and return the order read back.
 
     The caller must hold coordinator.action_lock. Files left out are
-    disabled. Raises HomeAssistantError if a file has no name or the order
-    can't be read back; errors from the writes are passed on.
+    disabled. If the device reported a play order longer than it holds, the
+    live lights and eye icon are sent again once the order fits, since the
+    long order was written over them. Raises HomeAssistantError, before
+    sending anything, if there
+    are no files or more than MAX_PLAY_ORDER_LENGTH or a file has no name,
+    and if the order can't be read back; errors from the writes are passed
+    on.
     """
+    # A longer order overwrites the device's live settings (PROTOCOL.md,
+    # section 11), so nothing is sent at all
+    if not 1 <= len(files) <= MAX_PLAY_ORDER_LENGTH:
+        raise HomeAssistantError(
+            f"A play order holds 1 to {MAX_PLAY_ORDER_LENGTH} files, got {len(files)}"
+        )
     # The device addresses files by name too (the web controller refuses
     # nameless files as well)
     nameless = [str(f.file_index) for f in files if not f.name.strip()]
@@ -234,6 +256,8 @@ async def async_write_file_order(
             f"failed: {read_error!r}"
         ) from read_error
 
+    await async_restore_live_settings_if_needed(adapter, coordinator)
+
     requested = [f.file_index for f in files]
     if file_order != requested:
         _LOGGER.warning(
@@ -241,4 +265,133 @@ async def async_write_file_order(
         )
     else:
         _LOGGER.info("Set file order to %s", requested)
+    return file_order
+
+
+def _sane_live_settings(
+    profile: dict[str, Any], data: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the live light and eye settings in data with broken values reset.
+
+    An order that was written too long overwrites the live settings with
+    file name bytes: light modes, color cycle and the eye icon then hold
+    values the device doesn't know, and it shows nothing. Valid values are
+    kept; a broken channel becomes static white, a broken eye icon the first.
+    """
+    mode_count = len(profile.get("light_modes") or []) or 1
+    lights = []
+    for light in data.get("lights") or []:
+        light = dict(light)
+        mode = light.get("effect_mode")
+        cycle = light.get("color_cycle")
+        if mode is None or not 1 <= mode <= mode_count or cycle not in (0, 1):
+            light.update(
+                brightness=255,
+                rgb=(255, 255, 255),
+                effect_mode=1,
+                color_cycle=0,
+                effect_speed=light.get("effect_speed") or 0,
+            )
+        lights.append(light)
+    eye_count = len(profile.get("eye_icons") or [])
+    eye = data.get("eye_icon")
+    if eye_count and (eye is None or not 1 <= eye <= eye_count):
+        eye = 1
+    return {"lights": lights, "eye_icon": eye if eye_count else None}
+
+
+def _reported_length(coordinator: Any) -> int:
+    """Return how many entries the device last reported in its play order."""
+    data = coordinator.data or {}
+    return data.get("file_order_length", len(data.get("file_order") or []))
+
+
+async def async_restore_live_settings_if_needed(adapter: Any, coordinator: Any) -> None:
+    """Send the live lights and eye icon again after a too-long play order.
+
+    Does nothing unless the device reported a too-long order since the last
+    time, or while its order is still too long. Broken values are reset;
+    movement isn't sent, since a movement write starts a move. The caller
+    must hold coordinator.action_lock. Raises HomeAssistantError if sending
+    fails; the repair issue then stays, so it can be tried again.
+    """
+    if (
+        not coordinator.live_settings_need_repair
+        or _reported_length(coordinator) > MAX_PLAY_ORDER_LENGTH
+    ):
+        return
+    if not (coordinator.data or {}).get("lights"):
+        # Before the first poll: sending now would reset nothing but the eye
+        raise HomeAssistantError(
+            "The live settings haven't been read from the device yet; try again shortly"
+        )
+    _LOGGER.warning("Sending the live settings again after a too-long play order")
+    try:
+        settings = _sane_live_settings(coordinator.profile, coordinator.data or {})
+        scene = await async_current_light_scene(coordinator, adapter.client)
+        if scene is not None and scene not in {s.value for s in LightScene}:
+            scene = LightScene.CUSTOM
+        await async_push_live_settings(
+            adapter.client, coordinator.profile, settings, scene=scene
+        )
+    except HomeAssistantError:
+        raise
+    except Exception as err:
+        raise HomeAssistantError(
+            f"The play order fits now, but sending the live settings failed: {err}"
+        ) from err
+    coordinator.async_live_settings_repaired(
+        {key: value for key, value in settings.items() if value is not None}
+    )
+
+
+async def async_shorten_play_order(hass: HomeAssistant, entry_id: str) -> list[int]:
+    """Cut a too-long play order to its first MAX_PLAY_ORDER_LENGTH files.
+
+    Also sends the live light and eye settings again, with broken values
+    reset, since the long order was written over them (PROTOCOL.md, section
+    11). Returns the play order the device reports afterwards. Raises
+    HomeAssistantError when the device isn't connected, plays a file, or
+    the order can't be read or written.
+    """
+    data = skelly_data(hass, entry_id)
+    adapter = data.adapter
+    coordinator = data.coordinator
+    if not adapter.client.is_connected:
+        raise HomeAssistantError("Skelly is not connected")
+    if coordinator.playback_active:
+        raise HomeAssistantError(
+            "Skelly is playing a file; try again when it has ended"
+        )
+    try:
+        async with coordinator.action_lock:
+            file_list = await async_load_file_list_for_change(adapter, coordinator)
+            order = await coordinator.async_refresh_file_order()
+            by_index = {f.file_index: f for f in file_list}
+            files: list[parser.FileInfoEvent] = []
+            for file_index in dict.fromkeys(order):  # once each, in order
+                file_info = by_index.get(file_index)
+                if file_info is not None:
+                    files.append(file_info)
+            files = files[:MAX_PLAY_ORDER_LENGTH]
+            if not files:
+                raise HomeAssistantError(
+                    "None of the files in the play order is in the file list"
+                )
+            _LOGGER.warning(
+                "Shortening the play order from %s files to %s",
+                (coordinator.data or {}).get("file_order_length"),
+                [f.file_index for f in files],
+            )
+            file_order = await async_write_file_order(adapter, coordinator, files)
+    except HomeAssistantError:
+        raise
+    except Exception as err:
+        raise HomeAssistantError(f"Couldn't shorten the play order: {err!r}") from err
+    if _reported_length(coordinator) > MAX_PLAY_ORDER_LENGTH:
+        raise HomeAssistantError(
+            "The device still reports "
+            f"{_reported_length(coordinator)} files in its play order"
+        )
+    await coordinator.async_request_refresh()
     return file_order

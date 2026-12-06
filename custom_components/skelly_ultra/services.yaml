@@ -271,7 +271,7 @@ edit_file:
 
 set_file_order:
   name: Set file order
-  description: Choose which files on the Skelly device are enabled for playback, and in what order. Files left out are disabled. Give the files by filenames or by file_indices. The device must be connected and not playing a file. Optionally returns the play order the device reports afterwards.
+  description: Choose which files on the Skelly device are enabled for playback, and in what order. Files left out are disabled. At most 10 files can be enabled: longer play orders corrupt the device's live settings. Give the files by filenames or by file_indices. The device must be connected and not playing a file. Optionally returns the play order the device reports afterwards.
   fields:
     device_id:
       name: Device id
@@ -283,14 +283,14 @@ set_file_order:
       example: "sensor.skelly_ultra_volume"
     filenames:
       name: Filenames
-      description: The names of the files to enable, in play order. At least one is required. Mutually exclusive with file_indices.
+      description: The names of the files to enable, in play order. At least one and at most 10. Mutually exclusive with file_indices.
       example: '["greeting.mp3", "laugh.mp3"]'
       selector:
         text:
           multiple: true
     file_indices:
       name: File indices
-      description: The indices of the files to enable, as reported in the file list, in play order. At least one is required. Mutually exclusive with filenames.
+      description: The indices of the files to enable, as reported in the file list, in play order. At least one and at most 10. Mutually exclusive with filenames.
       example: "[3, 1, 2]"
       selector:
         object:

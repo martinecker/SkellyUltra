@@ -106,6 +106,14 @@ export interface FilesPayload {
 		file_count_reported: number | null;
 	};
 	file_order: number[]; // file indices of the enabled files, in play order
+	// How many entries the Skelly reports in its play order. Above
+	// max_play_order_length its live settings may be corrupted, and
+	// file_order holds only the first 11.
+	file_order_length: number;
+	max_play_order_length: number;
+	// A too-long order was seen and the live settings weren't sent again
+	// since: the fix is still needed, even once the order fits
+	play_order_repair_needed: boolean;
 	files: FileEntry[];
 	transfer: TransferState;
 	transfer_settings: TransferSettings;

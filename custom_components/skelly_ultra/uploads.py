@@ -37,7 +37,10 @@ from homeassistant.util import raise_if_invalid_path, slugify
 
 from .const import DOMAIN
 from .data import get_skelly_data, skelly_data
-from .file_order import MAX_ENABLED_FILES, async_write_file_order
+from .file_order import (
+    async_restore_live_settings_if_needed,
+    async_write_file_order,
+)
 from .file_settings import (
     async_load_file_list_for_change,
     async_restore_file_settings,
@@ -45,7 +48,7 @@ from .file_settings import (
 )
 from .helpers import get_device_profile
 from .skelly_ultra_pkg.audio_processor import AudioProcessor
-from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH
+from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH, MAX_PLAY_ORDER_LENGTH
 from .skelly_ultra_pkg.file_transfer import (
     FileTransferCancelled,
     FileTransferError,
@@ -449,8 +452,11 @@ async def async_upload_audio(
 
             # A new file makes the device rewrite its play order, and it
             # gets that wrong (it drops one entry and lists another twice).
-            # Read the order now so it can be put right afterwards.
+            # With MAX_PLAY_ORDER_LENGTH files enabled it leaves the order
+            # alone instead, and the new file disabled. Read the order and
+            # the file count now so it can be put right afterwards.
             previous_order: list[int] | None = None
+            previous_file_count: int | None = None
             if existing_file is None and coordinator.playback_active:
                 # Querying the device mid-playback can stop the file
                 _LOGGER.warning(
@@ -468,6 +474,16 @@ async def async_upload_audio(
                         target_filename,
                         err,
                     )
+                if previous_order is not None:
+                    try:
+                        capacity = await adapter.client.get_capacity(timeout=5.0)
+                        previous_file_count = capacity.file_count
+                    except Exception as err:  # noqa: BLE001
+                        _LOGGER.debug(
+                            "Couldn't read the file count before uploading %s: %r",
+                            target_filename,
+                            err,
+                        )
 
             await transfer_manager.send_file(
                 adapter.client,
@@ -519,7 +535,11 @@ async def async_upload_audio(
             if previous_order is not None:
                 # Reads the file list, so the refresh below isn't needed
                 file_list_refreshed = await _async_put_new_file_first(
-                    adapter, coordinator, target_filename, previous_order
+                    adapter,
+                    coordinator,
+                    target_filename,
+                    previous_order,
+                    previous_file_count,
                 )
 
     except FileTransferCancelled:
@@ -553,13 +573,18 @@ async def _async_put_new_file_first(
     coordinator: Any,
     filename: str,
     previous_order: list[int],
+    previous_file_count: int | None,
 ) -> bool:
     """Make a newly uploaded file first in the play order.
 
     The other files keep the order and enabled state they had before the
-    upload (`previous_order`). The caller must hold coordinator.action_lock.
-    Errors are logged, not raised, since the upload itself succeeded.
-    Returns True if the file list was read from the device.
+    upload (`previous_order`). With MAX_PLAY_ORDER_LENGTH files enabled
+    already, the last of them is disabled to make room. `previous_file_count`
+    is the device's file count before the upload (None if unknown); it tells
+    a new file from an overwrite the cached file list didn't know about.
+    The caller must hold coordinator.action_lock. Errors are logged, not
+    raised, since the upload itself succeeded. Returns True if the file list
+    was read from the device.
     """
     try:
         file_list = await async_load_file_list_for_change(adapter, coordinator)
@@ -591,20 +616,43 @@ async def _async_put_new_file_first(
             if file_info is not None and file_index not in seen:
                 seen.add(file_index)
                 files.append(file_info)
-        files = files[:MAX_ENABLED_FILES]
+        dropped = files[MAX_PLAY_ORDER_LENGTH:]
+        files = files[:MAX_PLAY_ORDER_LENGTH]
 
         wanted = [f.file_index for f in files]
         current = coordinator.data.get("file_order") if coordinator.data else None
         if current is None or current == wanted:
+            await async_restore_live_settings_if_needed(adapter, coordinator)
             return True
         if current == previous_order:
-            # The device didn't touch the order, so the file was there
-            # before (an overwrite the cached file list didn't know about)
-            return True
+            # The device didn't touch the order. It does that for a new file
+            # when the order is full, and for an overwrite the cached file
+            # list didn't know about; the device's file count (D2, read
+            # before the upload and with the file list after it) tells them
+            # apart. Without it the file counts as new: at worst an overwrite
+            # moves to first place.
+            file_count = coordinator.data.get("file_count_reported")
+            is_new = (
+                previous_file_count is None
+                or file_count is None
+                or file_count > previous_file_count
+            )
+            if not is_new:
+                await async_restore_live_settings_if_needed(adapter, coordinator)
+                return True
+        if dropped:
+            _LOGGER.warning(
+                "At most %d files can be enabled, so %s was disabled to put the "
+                "new file %s first",
+                MAX_PLAY_ORDER_LENGTH,
+                ", ".join(f.name for f in dropped),
+                filename,
+            )
         _LOGGER.info(
-            "Device changed the play order from %s to %s on upload; setting %s",
-            previous_order,
+            "Play order after uploading %s is %s (before: %s); setting %s",
+            filename,
             current,
+            previous_order,
             wanted,
         )
         await async_write_file_order(adapter, coordinator, files)

@@ -48,6 +48,15 @@ export function formatFree(freeKb: number | null): string | null {
 	return `${(freeKb / 1024).toFixed(1)} MB`;
 }
 
+// Cuts a too-long play order to the files the Skelly can hold, and sends
+// the live lights and eye icon again (the long order overwrote them).
+// Returns the new play order.
+export const shortenPlayOrder = (hass: HomeAssistant, target: SkellyTarget) =>
+	hass.callWS<{ file_order: number[] }>({
+		type: "skelly_ultra/files/shorten_play_order",
+		...target,
+	});
+
 // Reads the file list from the device again. The subscription gets the new
 // list too; the returned payload is the same.
 export const refreshFiles = (hass: HomeAssistant, target: SkellyTarget) =>

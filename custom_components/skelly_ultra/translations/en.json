@@ -424,5 +424,35 @@
         }
       }
     }
+  },
+  "issues": {
+    "play_order_too_long": {
+      "title": "{name} has too many enabled files",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Shorten the play order of {name}",
+            "description": "{name} reports {length} enabled files in its play order, but the device stores at most {max}. Longer play orders overwrite the device's live settings, so its lights, movement, eye icon and MODE button can stop working after a restart.\n\nSubmit to keep the first {max} files enabled, disable the rest, and send the live lights and eye icon again (broken values become static white and the first eye icon). Movement isn't sent, since that starts a move: set it again in the live controls if it stays off. The Skelly must be connected and not playing a file."
+          }
+        },
+        "error": {
+          "shorten_failed": "Could not shorten the play order. Make sure the Skelly is connected and not playing a file, then try again."
+        }
+      }
+    },
+    "live_settings_not_restored": {
+      "title": "{name} still needs its live settings sent again",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Send the live settings of {name} again",
+            "description": "{name} had {length} enabled files in its play order, but the device stores at most {max}. The extra entries overwrote its live settings, so its lights, movement, eye icon and MODE button can stop working after a restart. The play order fits now, but the live settings haven't been sent again yet.\n\nSubmit to send the live lights and eye icon again (broken values become static white and the first eye icon). Movement isn't sent, since that starts a move: set it again in the live controls if it stays off. The Skelly must be connected and not playing a file."
+          }
+        },
+        "error": {
+          "shorten_failed": "Could not send the live settings. Make sure the Skelly is connected and not playing a file, then try again."
+        }
+      }
+    }
   }
 }
