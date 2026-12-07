@@ -271,7 +271,7 @@ edit_file:
 
 set_file_order:
   name: Set file order
-  description: Choose which files on the Skelly device are enabled for playback, and in what order. Files left out are disabled. At most 10 files can be enabled: longer play orders corrupt the device's live settings. Give the files by filenames or by file_indices. The device must be connected and not playing a file. Optionally returns the play order the device reports afterwards.
+  description: Choose which files on the Skelly device are enabled for playback, and in what order. Files left out are disabled. At most 10 files can be enabled; longer play orders corrupt the device's live settings. Give the files by filenames or by file_indices. The device must be connected and not playing a file. Optionally returns the play order the device reports afterwards.
   fields:
     device_id:
       name: Device id
