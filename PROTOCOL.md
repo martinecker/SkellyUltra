@@ -174,7 +174,7 @@ All tags are shown without the `AA` prefix. "Name" is a file name in the with-le
 | EE | `CMD_QUERY_VERSION` | `00` | BBEE | Firmware version |
 | D0 | `CMD_QUERY_FILE_LIST` | `00` | one BBD0 per file | File list |
 | D1 | `CMD_QUERY_FILE_ORDER` | `00` | BBD1 | Play order |
-| D2 | `CMD_QUERY_CAPACITY` | `00` | BBD2 | Free space and file count |
+| D2 | `CMD_QUERY_CAPACITY` | `00` | BBD2 | Free space and settings record count |
 
 ### Device settings and media
 

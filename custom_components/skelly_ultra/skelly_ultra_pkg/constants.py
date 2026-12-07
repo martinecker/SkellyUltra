@@ -112,7 +112,7 @@ RESP_VERSION = "BBEE"  # firmware version u8, e.g. 0x44 = v68
 RESP_ENABLE_CLASSIC_BT = "BBFD"  # classic BT on
 RESP_FILE_INFO = "BBD0"  # one file: serial, cluster, total, settings, name
 RESP_FILE_ORDER = "BBD1"  # count, serials u16 in play order; fixed 27-byte frame
-RESP_CAPACITY = "BBD2"  # free KB u32, file count, mode
+RESP_CAPACITY = "BBD2"  # free KB u32, settings records, mode
 
 # Upload replies
 RESP_START_TRANSFER = "BBC0"  # failed, written u32

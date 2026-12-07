@@ -444,30 +444,32 @@ class SkellyCoordinator(DataUpdateCoordinator):
 
             # Extract capacity info
             capacity_kb = getattr(cap, "capacity_kb", None) if cap else None
-            file_count_reported = getattr(cap, "file_count", None) if cap else None
+            settings_record_count = (
+                getattr(cap, "settings_record_count", None) if cap else None
+            )
 
             # Update coordinator data with file list, order, and capacity
             if self.data:
                 updated_data = {
                     **self.data,
-                    "file_count_received": len(self._file_list),
+                    "file_count": len(self._file_list),
                     **self._file_order_data(order),
                     "capacity_kb": capacity_kb,
-                    "file_count_reported": file_count_reported,
+                    "settings_record_count": settings_record_count,
                 }
                 self.async_set_updated_data(updated_data)
         except ConnectionLostError:
             self._logger.debug("Device disconnected while loading file list")
             self._file_list = []
-            self.async_merge_data({"file_count_received": 0})
+            self.async_merge_data({"file_count": 0})
         except TimeoutError:
             self._logger.warning("Timeout loading file list from device")
             self._file_list = []
-            self.async_merge_data({"file_count_received": 0})
+            self.async_merge_data({"file_count": 0})
         except Exception:
             self._logger.exception("Failed to load file list from device")
             self._file_list = []
-            self.async_merge_data({"file_count_received": 0})
+            self.async_merge_data({"file_count": 0})
 
     async def async_refresh_file_order(self) -> list[int]:
         """Fetch the play order from the device and store it.
@@ -727,15 +729,15 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     light0 = None
                     light1 = None
 
-                # Extract capacity_kb and file_count_reported from CapacityEvent
+                # Extract capacity_kb and settings_record_count from CapacityEvent
                 capacity_kb = getattr(cap, "capacity_kb", None) if cap else None
-                file_count_reported = getattr(cap, "file_count", None) if cap else None
-
-                # Preserve existing file_count_received value if already set
-                # (it's only updated by async_refresh_file_list, not by regular polling)
-                existing_file_count_received = (
-                    self.data.get("file_count_received") if self.data else None
+                settings_record_count = (
+                    getattr(cap, "settings_record_count", None) if cap else None
                 )
+
+                # Preserve existing file_count value if already set
+                # (it's only updated by async_refresh_file_list, not by regular polling)
+                existing_file_count = self.data.get("file_count") if self.data else None
 
                 # Calculate MTU-based chunk size for display in number entity
                 mtu_chunk_size = 250  # Default
@@ -779,8 +781,8 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     "volume": vol,
                     "live_name": live_name,
                     "capacity_kb": capacity_kb,
-                    "file_count_reported": file_count_reported,
-                    "file_count_received": existing_file_count_received,  # Preserve existing value
+                    "settings_record_count": settings_record_count,
+                    "file_count": existing_file_count,  # Preserve existing value
                     "mtu_chunk_size": mtu_chunk_size,  # MTU-based chunk size for display
                     # eye is expected to be an int (1-based) or None
                     "eye_icon": eye,

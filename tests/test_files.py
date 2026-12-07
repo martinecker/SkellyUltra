@@ -116,7 +116,7 @@ async def test_send_file_uploads_as_mp3(hass, setup_integration, device, tone):
     assert set(frames) == {("MPEG-1", "Layer III", 32, 44100, "mono")}
     assert result == {"filename": "Boo Sound.mp3", "file_index": uploaded.index}
     # Shows up in Home Assistant without waiting for a poll.
-    assert sensor(hass, entry, "file_count_received") == "4"
+    assert sensor(hass, entry, "file_count") == "4"
 
 
 @needs_ffmpeg
@@ -503,7 +503,7 @@ async def test_delete_by_name(hass, setup_integration, device):
     entry = setup_integration
     await action(hass, "delete_file", filename="laugh.mp3")
     assert [f.name for f in device.files] == ["hello.mp3", "scream.mp3"]
-    assert sensor(hass, entry, "file_count_received") == "2"
+    assert sensor(hass, entry, "file_count") == "2"
 
 
 async def test_delete_keeps_the_play_order(hass, setup_integration, device):

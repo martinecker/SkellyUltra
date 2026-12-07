@@ -198,11 +198,11 @@ async def test_movement_switches_combine(hass, setup_integration, device):
 async def test_file_sensors(hass, setup_integration, device):
     entry = setup_integration
     assert (
-        hass.states.get(entity_id(hass, entry, "sensor", "file_count_reported")).state
+        hass.states.get(entity_id(hass, entry, "sensor", "settings_record_count")).state
         == "3"
     )
     assert (
-        hass.states.get(entity_id(hass, entry, "sensor", "file_count_received")).state
+        hass.states.get(entity_id(hass, entry, "sensor", "file_count")).state
         == "3"
     )
     assert (

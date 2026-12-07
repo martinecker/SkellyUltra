@@ -106,7 +106,7 @@ class FormatEvent:
 @dataclass
 class CapacityEvent:
     capacity_kb: int
-    file_count: int
+    settings_record_count: int
     mode_str: str
 
 
@@ -350,12 +350,12 @@ def parse_notification(
 
     if hexstr.startswith(const.RESP_CAPACITY):
         capacity = int(hexstr[4:12], 16)
-        file_count = int(hexstr[12:14], 16)
+        settings_record_count = int(hexstr[12:14], 16)
         action_mode = int(hexstr[14:16], 16)
         mode_str = "Set Action" if action_mode else "Transfer Mode"
         return CapacityEvent(
             capacity_kb=capacity,
-            file_count=file_count,
+            settings_record_count=settings_record_count,
             mode_str=mode_str,
         )
 

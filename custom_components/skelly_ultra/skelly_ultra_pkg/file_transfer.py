@@ -253,7 +253,7 @@ class FileTransferManager:
             logger.warning("Couldn't read the free space, uploading anyway: %r", err)
             return
         needed = self.needed_kb(size)
-        records = capacity.file_count
+        records = capacity.settings_record_count
         logger.debug(
             "Free space: %d KB, the file needs %d KB; %d settings records",
             capacity.capacity_kb,

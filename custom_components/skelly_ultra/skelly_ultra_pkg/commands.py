@@ -145,7 +145,7 @@ def query_file_order() -> bytes:
 
 
 def query_capacity() -> bytes:
-    """D2: ask for the free space (in KB) and file count. Reply: BBD2."""
+    """D2: ask for the free space (in KB) and settings record count. Reply: BBD2."""
     return build_cmd(const.CMD_QUERY_CAPACITY)
 
 

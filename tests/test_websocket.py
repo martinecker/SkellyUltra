@@ -88,7 +88,7 @@ async def test_list_files(hass, setup_integration, device, hass_ws_client):
     assert result["name"] == "Ultra Skelly v2"
     assert result["available"] is True
     assert result["file_order"] == [3, 1]
-    assert result["capacity"] == {"free_kb": 4000, "file_count_reported": 3}
+    assert result["capacity"] == {"free_kb": 4000, "settings_record_count": 3}
     assert result["transfer"] == {
         "status": "idle",
         "in_progress": False,

@@ -95,7 +95,7 @@
 	"sent_at": 1793900000000,
 	"capacity": {
 		"free_kb": 4000,
-		"file_count_reported": 3
+		"settings_record_count": 3
 	},
 	"file_order": [1],
 	"file_order_length": 1,

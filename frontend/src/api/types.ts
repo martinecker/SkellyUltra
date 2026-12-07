@@ -103,7 +103,7 @@ export interface FilesPayload {
 	} | null;
 	capacity: {
 		free_kb: number | null;
-		file_count_reported: number | null;
+		settings_record_count: number | null;
 	};
 	file_order: number[]; // file indices of the enabled files, in play order
 	// How many entries the Skelly reports in its play order. Above

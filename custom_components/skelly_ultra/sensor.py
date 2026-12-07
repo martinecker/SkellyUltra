@@ -64,14 +64,14 @@ SENSORS: tuple[SkellySensorEntityDescription, ...] = (
         value_fn=lambda data: data.get("capacity_kb"),
     ),
     SkellySensorEntityDescription(
-        key="file_count_reported",
-        name="File Count Reported",
-        value_fn=lambda data: data.get("file_count_reported"),
+        key="settings_record_count",
+        name="Settings Record Count",
+        value_fn=lambda data: data.get("settings_record_count"),
     ),
     SkellySensorEntityDescription(
-        key="file_count_received",
-        name="File Count Received",
-        value_fn=lambda data: data.get("file_count_received"),
+        key="file_count",
+        name="File Count",
+        value_fn=lambda data: data.get("file_count"),
     ),
     SkellySensorEntityDescription(
         key="file_order",

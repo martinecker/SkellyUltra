@@ -466,7 +466,7 @@ def build_files_payload(hass: HomeAssistant, entry: ConfigEntry) -> dict[str, An
         "playback": coordinator.playback,
         "capacity": {
             "free_kb": data.get("capacity_kb"),
-            "file_count_reported": data.get("file_count_reported"),
+            "settings_record_count": data.get("settings_record_count"),
         },
         "file_order": file_order,
         # How many entries the device reports in its play order. More than
