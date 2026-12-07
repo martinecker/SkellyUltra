@@ -453,10 +453,10 @@ async def async_upload_audio(
             # A new file makes the device rewrite its play order, and it
             # gets that wrong (it drops one entry and lists another twice).
             # With MAX_PLAY_ORDER_LENGTH files enabled it leaves the order
-            # alone instead, and the new file disabled. Read the order and
-            # the file count now so it can be put right afterwards.
+            # alone instead, and the new file disabled. Read the order now so
+            # it can be put right afterwards. The cached file list may not
+            # know the file, so the device's list decides whether it's new.
             previous_order: list[int] | None = None
-            previous_file_count: int | None = None
             if existing_file is None and coordinator.playback_active:
                 # Querying the device mid-playback can stop the file
                 _LOGGER.warning(
@@ -466,24 +466,22 @@ async def async_upload_audio(
                 )
             elif existing_file is None:
                 try:
-                    previous_order = await coordinator.async_refresh_file_order()
+                    file_list = await async_load_file_list_for_change(
+                        adapter, coordinator
+                    )
+                    existing_file = next(
+                        (f for f in file_list if f.name == target_filename), None
+                    )
+                    if existing_file is None:
+                        previous_order = await coordinator.async_refresh_file_order()
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.warning(
-                        "Couldn't read the play order before uploading %s, so "
-                        "it can't be put right afterwards: %r",
+                        "Couldn't read the file list and play order before "
+                        "uploading %s, so the play order can't be put right "
+                        "afterwards: %r",
                         target_filename,
                         err,
                     )
-                if previous_order is not None:
-                    try:
-                        capacity = await adapter.client.get_capacity(timeout=5.0)
-                        previous_file_count = capacity.file_count
-                    except Exception as err:  # noqa: BLE001
-                        _LOGGER.debug(
-                            "Couldn't read the file count before uploading %s: %r",
-                            target_filename,
-                            err,
-                        )
 
             await transfer_manager.send_file(
                 adapter.client,
@@ -539,7 +537,6 @@ async def async_upload_audio(
                     coordinator,
                     target_filename,
                     previous_order,
-                    previous_file_count,
                 )
 
     except FileTransferCancelled:
@@ -573,18 +570,16 @@ async def _async_put_new_file_first(
     coordinator: Any,
     filename: str,
     previous_order: list[int],
-    previous_file_count: int | None,
 ) -> bool:
     """Make a newly uploaded file first in the play order.
 
     The other files keep the order and enabled state they had before the
     upload (`previous_order`). With MAX_PLAY_ORDER_LENGTH files enabled
-    already, the last of them is disabled to make room. `previous_file_count`
-    is the device's file count before the upload (None if unknown); it tells
-    a new file from an overwrite the cached file list didn't know about.
-    The caller must hold coordinator.action_lock. Errors are logged, not
-    raised, since the upload itself succeeded. Returns True if the file list
-    was read from the device.
+    already, the last of them is disabled to make room (the device leaves a
+    full order alone, with the new file disabled). Only for a file that wasn't
+    in the device's file list before the upload. The caller must hold
+    coordinator.action_lock. Errors are logged, not raised, since the upload
+    itself succeeded. Returns True if the file list was read from the device.
     """
     try:
         file_list = await async_load_file_list_for_change(adapter, coordinator)
@@ -624,22 +619,6 @@ async def _async_put_new_file_first(
         if current is None or current == wanted:
             await async_restore_live_settings_if_needed(adapter, coordinator)
             return True
-        if current == previous_order:
-            # The device didn't touch the order. It does that for a new file
-            # when the order is full, and for an overwrite the cached file
-            # list didn't know about; the device's file count (D2, read
-            # before the upload and with the file list after it) tells them
-            # apart. Without it the file counts as new: at worst an overwrite
-            # moves to first place.
-            file_count = coordinator.data.get("file_count_reported")
-            is_new = (
-                previous_file_count is None
-                or file_count is None
-                or file_count > previous_file_count
-            )
-            if not is_new:
-                await async_restore_live_settings_if_needed(adapter, coordinator)
-                return True
         if dropped:
             _LOGGER.warning(
                 "At most %d files can be enabled, so %s was disabled to put the "

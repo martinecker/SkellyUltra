@@ -305,7 +305,7 @@ The reply is always 27 bytes. With more than 11 entries only the first 11 serial
 | Offset | Field |
 |---|---|
 | 2–5 | Free space in KB. The app calls it KB and compares it with `ceil(bytes / 1000)`; whether the device counts 1000 or 1024 bytes is *unverified*. |
-| 6 | File count |
+| 6 | "Written file count" in the app. **Not** the number of files: an Ultra v68 with 6 files reported 84, another with 5 reported 11, and a new upload didn't change it. Meaning *unknown* as of yet. |
 | 7 | "Action mode" in this integration (0 = transfer mode); meaning *unverified* |
 
 ### Upload replies
@@ -398,9 +398,10 @@ The integration's profiles hold the names, and its `images/` folder the pictures
 The upload as the app does it (`RecordActivity`, its only upload path):
 
 1. **Checks.**
-   - Fewer than **30 files** on the device; the app's hard limit.
+   - Fewer than **30 files** on the device (BBD0 total); the app's own limit.
    - No file with the same name already. The app never overwrites a file.
-   - Sends D2 and refuses if `ceil(bytes / 1000) >= free KB` or the file count is 30 or more.
+   - Sends D2 and refuses if `ceil(bytes / 1000) >= free KB` or D2's byte 6 is 30 or more. (In the decompiled app. An app upload to a device reporting 84 there still worked on 2026-12-06, so the app in use may not have this check.)
+   - Both 30-file checks show the generic "Low Memory" dialog. The protocol has no 30 limit: BBD0 counts files in a u16 and serials are u16.
 2. **C0** 500 ms later: size, chunk count, *bare* name with `.mp3`. On BBC0 with failed ≠ 0, the app retries C0 up to twice.
 3. **C1 chunks**, starting at index 0 whatever BBC0's `written` says.
    - **Size:** each chunk carries **MTU − 8** data bytes, so a C1 frame is MTU − 3 bytes, the most one write may hold. The last chunk is shorter.
@@ -449,7 +450,7 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - The first previously enabled file is lost, and the last one is listed twice.
 - With 10 files enabled it leaves the order alone, and the new file stays disabled.
 - Overwrites leave the order alone.
-- The app doesn't fix this. This integration writes `[new] + previous order` instead, without the last file when that would make 11. Since the order is the same after a new upload at 10 and after an overwrite, it tells them apart by the file count (D2).
+- The app doesn't fix this. This integration writes `[new] + previous order` instead, without the last file when that would make 11. Since the order is the same after a new upload at 10 and after an overwrite, it reads the device's file list before uploading a name it doesn't know: a name already on the device is an overwrite.
 
 ## 12. Playback, delete and format
 

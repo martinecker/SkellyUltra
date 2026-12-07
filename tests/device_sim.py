@@ -105,6 +105,10 @@ class FakeSkellyDevice:
         self.lights = _lights()
         # Set once a play order position past MAX_PLAY_ORDER_LENGTH arrives
         self.live_settings_corrupted = False
+        # BBD2 byte 6 ("written file count" in the app). Real devices report
+        # values unrelated to their file count (84 with 6 files); None: the
+        # number of files
+        self.d2_count: int | None = None
         self.files: list[DeviceFile] = []
         # Play order: device serials of the enabled files, in order
         self.order: list[int] = []
@@ -322,7 +326,7 @@ class FakeSkellyDevice:
         self._notify(
             b"\xbb\xd2"
             + self.capacity_kb.to_bytes(4, "big")
-            + bytes([len(self.files), 1])
+            + bytes([len(self.files) if self.d2_count is None else self.d2_count, 1])
         )
 
     def _cmd_AAFD(self, p):

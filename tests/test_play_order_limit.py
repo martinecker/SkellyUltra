@@ -9,7 +9,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import issue_registry as ir
 from homeassistant.setup import async_setup_component
 
-from custom_components.skelly_ultra import file_order
+from custom_components.skelly_ultra import file_order, uploads
 from custom_components.skelly_ultra.const import DOMAIN
 from custom_components.skelly_ultra.play_order_issue import issue_id
 from custom_components.skelly_ultra.skelly_ultra_pkg import commands, parser
@@ -120,6 +120,7 @@ async def test_upload_with_ten_enabled_puts_new_first_and_drops_the_last(
     setup_integration,
     tone,  # noqa: F811
 ):
+    device.d2_count = 84  # says nothing about the files
     _add_files(device, 7)
     names = [f.name for f in device.files]
     await action(hass, "set_file_order", filenames=names)
@@ -150,15 +151,45 @@ async def test_overwrite_unknown_to_ha_with_ten_enabled_leaves_the_order(
     setup_integration,
     tone,  # noqa: F811
 ):
-    """The order is unchanged after a new upload at 10 too; the count decides."""
+    """The order is unchanged after a new upload at 10 too; the device's
+    file list, read before the upload, decides."""
+    device.d2_count = 84  # says nothing about the files
     _add_files(device, 7)
     names = [f.name for f in device.files]
     await action(hass, "set_file_order", filenames=names)
     # A disabled file HA's cached list doesn't know about
-    device.add_file("unknown.mp3", duration=1)
+    device.add_file("unknown.mp3", duration=1, eye_icon=5)
     device.order.remove(device.file("unknown.mp3").index)
     await action(hass, "send_file", file_path=str(tone), target_filename="unknown.mp3")
     assert device.file_names_in_order() == names
+    # Known as an overwrite now, so its settings were restored too
+    assert device.file("unknown.mp3").eye_icon == 5
+
+
+@needs_ffmpeg
+async def test_upload_without_the_device_file_list_leaves_the_order(
+    hass,
+    device,
+    setup_integration,
+    tone,  # noqa: F811
+    monkeypatch,
+):
+    """Without the list it can't tell new from overwrite: no order write."""
+    real_load = uploads.async_load_file_list_for_change
+    calls = 0
+
+    async def first_load_fails(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise HomeAssistantError("no file list")
+        return await real_load(*args, **kwargs)
+
+    monkeypatch.setattr(uploads, "async_load_file_list_for_change", first_load_fails)
+    device.writes.clear()
+    await action(hass, "send_file", file_path=str(tone), target_filename="new.mp3")
+    assert calls == 1
+    assert _order_writes(device) == []
 
 
 async def test_order_write_after_a_too_long_one_restores_the_live_settings(
