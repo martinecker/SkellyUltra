@@ -9,7 +9,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 
-from .const import DOMAIN
+from .const import CONF_LIVE_MODE_MAC, DOMAIN
 
 if TYPE_CHECKING:
     from .client_adapter import SkellyClientAdapter
@@ -79,3 +79,35 @@ def skelly_data(hass: HomeAssistant, entry_id: str) -> SkellyData:
     if data is None:
         raise SkellyNotFoundError(f"Config entry {entry_id} is not a loaded Skelly")
     return data
+
+
+def live_mode_mac_owner(
+    hass: HomeAssistant,
+    mac: str,
+    *,
+    exclude: str | None = None,
+    live_name: str | None = None,
+) -> ConfigEntry | None:
+    """Return the Skelly entry whose live mode uses mac, if any.
+
+    An entry uses a MAC that its live mode is connected to, connecting to or
+    connected to before (kept in its data, also while it isn't set up). The
+    entry with the id exclude doesn't count. With live_name, an entry set up
+    under another live name doesn't count either: the device at mac carries
+    live_name now, so that entry's claim is out of date.
+    """
+    mac = mac.upper()
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        if entry.entry_id == exclude:
+            continue
+        data = _active_data(entry)
+        saved = (entry.data.get(CONF_LIVE_MODE_MAC) or "").upper() == mac
+        in_use = data is not None and mac in data.adapter.client.live_macs_in_use
+        if not (saved or in_use):
+            continue
+        if live_name is not None and data is not None and data.coordinator.data:
+            other_name = data.coordinator.data.get("live_name")
+            if other_name and other_name.casefold() != live_name.casefold():
+                continue
+        return entry
+    return None

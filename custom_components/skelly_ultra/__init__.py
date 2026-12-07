@@ -12,9 +12,21 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant, callback
 
 from .client_adapter import SkellyClientAdapter
-from .const import CONF_SERVER_URL, CONF_USE_BLE_PROXY, DEFAULT_SERVER_URL, DOMAIN
+from .const import (
+    CONF_LIVE_MODE_MAC,
+    CONF_SERVER_URL,
+    CONF_USE_BLE_PROXY,
+    DEFAULT_SERVER_URL,
+    DOMAIN,
+)
 from .coordinator import SkellyCoordinator
-from .data import SkellyConfigEntry, SkellyData, get_skelly_data, skelly_entries
+from .data import (
+    SkellyConfigEntry,
+    SkellyData,
+    get_skelly_data,
+    live_mode_mac_owner,
+    skelly_entries,
+)
 from .frontend import async_setup_frontend, async_update_panel
 from .helpers import DeviceLoggerAdapter, get_device_info, get_device_name
 from .perform import PerformManager, async_remove_perform_history
@@ -103,6 +115,21 @@ async def async_setup_entry(hass: HomeAssistant, entry: SkellyConfigEntry) -> bo
                 entry, options={**entry.options, "live_mode_connected": wanted}
             )
 
+    @callback
+    def _save_live_mode_mac(mac: str | None) -> None:
+        if entry.data.get(CONF_LIVE_MODE_MAC) != mac:
+            data = {**entry.data, CONF_LIVE_MODE_MAC: mac}
+            if mac is None:
+                del data[CONF_LIVE_MODE_MAC]
+            hass.config_entries.async_update_entry(entry, data=data)
+
+    @callback
+    def _live_mode_mac_taken(mac: str, live_name: str | None) -> str | None:
+        owner = live_mode_mac_owner(
+            hass, mac, exclude=entry.entry_id, live_name=live_name
+        )
+        return None if owner is None else owner.title
+
     adapter = SkellyClientAdapter(
         hass,
         address=address,
@@ -111,6 +138,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: SkellyConfigEntry) -> bo
         live_mode_should_connect=options.get("live_mode_connected", False),
         logger=device_logger,
         save_live_mode_wanted=_save_live_mode_wanted,
+        live_mode_mac=entry.data.get(CONF_LIVE_MODE_MAC),
+        live_mode_mac_taken=_live_mode_mac_taken,
+        save_live_mode_mac=_save_live_mode_mac,
     )
     coordinator = SkellyCoordinator(
         hass,

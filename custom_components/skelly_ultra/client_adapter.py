@@ -20,7 +20,7 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .skelly_ultra_pkg.client import SkellyClient
+from .skelly_ultra_pkg.client import LiveModeDeviceTakenError, SkellyClient
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,6 +53,9 @@ class SkellyClientAdapter:
         live_mode_should_connect: bool = False,
         logger: logging.Logger | logging.LoggerAdapter | None = None,
         save_live_mode_wanted: Callable[[bool], None] | None = None,
+        live_mode_mac: str | None = None,
+        live_mode_mac_taken: Callable[[str, str | None], str | None] | None = None,
+        save_live_mode_mac: Callable[[str | None], None] | None = None,
     ) -> None:
         """Initialize the adapter.
 
@@ -62,6 +65,10 @@ class SkellyClientAdapter:
         use_ble_proxy: if True, use REST server for BLE communication instead of direct connection
         live_mode_should_connect: whether live mode is wanted (saved from last time)
         save_live_mode_wanted: called when that changes, to keep it across restarts
+        live_mode_mac: the classic BT MAC live mode connected to before
+        live_mode_mac_taken: the title of another Skelly a MAC found by a
+            live name belongs to, or None
+        save_live_mode_mac: called when the remembered MAC changes (None: forgotten)
         """
         self.hass = hass
         self.address = address
@@ -70,6 +77,9 @@ class SkellyClientAdapter:
             server_url=server_url,
             use_ble_proxy=use_ble_proxy,
             session=async_get_clientsession(hass),
+        )
+        self._client.set_live_mode_mac_memory(
+            live_mode_mac, is_taken=live_mode_mac_taken, save=save_live_mode_mac
         )
         self._logger = logger or _LOGGER
         self._live_mode_callbacks: list = []
@@ -857,17 +867,23 @@ class SkellyClientAdapter:
                 show it) instead of logging it and returning None
         """
         try:
-            result = await self._client.connect_live_mode(
+            return await self._client.connect_live_mode(
                 timeout=timeout,
             )
-            # Notify callbacks that connection state changed
-            self._notify_live_mode_change()
-            return result
+        except LiveModeDeviceTakenError as err:
+            if raise_errors:
+                raise
+            self._logger.error("Couldn't connect live mode: %s", err)
+            return None
         except Exception:
             if raise_errors:
                 raise
             self._logger.exception("Failed to connect live mode via adapter")
             return None
+        finally:
+            # Notify callbacks that connection state changed (a failed
+            # connect can drop the address too)
+            self._notify_live_mode_change()
 
     async def disconnect_live_mode(self, *, raise_errors: bool = False) -> None:
         """Disconnect the classic/live-mode client managed by the underlying SkellyClient.

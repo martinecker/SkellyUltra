@@ -39,6 +39,17 @@ class FakeRestServer:
         self.url = url
         self.up = True
         self.paired_mac: str | None = None
+        # The MAC pairing by name finds, and the number of such pairings
+        self.pair_mac = LIVE_MAC
+        self.pairs = 0
+        # Other speakers bonded with the server, and the names it shows for
+        # speakers (default: the device's live name)
+        self.bonded: set[str] = set()
+        self.names: dict[str, str] = {}
+        self.connected_mac: str | None = None
+        # Pairing by name times out (the HTTP request)
+        self.pair_timeout = False
+        self.disconnects: list[str | None] = []
         self.connected = False
         self.playing = False
         # Audio playing to another Skelly on this server
@@ -78,6 +89,8 @@ class FakeRestServer:
         return self._reply(method, url, {"status": "ok"})
 
     async def _pair(self, method, url, data):
+        if self.pair_timeout:
+            raise TimeoutError
         if self.pair_gate is not None:
             self.pair_started.set()
             await self.pair_gate.wait()
@@ -89,19 +102,22 @@ class FakeRestServer:
             return self._reply(
                 method, url, {"success": False, "error": "device not found"}
             )
-        self.paired_mac = LIVE_MAC
-        return self._reply(method, url, {"success": True, "mac": LIVE_MAC})
+        self.pairs += 1
+        self.paired_mac = self.pair_mac
+        return self._reply(method, url, {"success": True, "mac": self.pair_mac})
 
     async def _connect(self, method, url, data):
-        if (
-            data.get("mac") != self.paired_mac
-            or data.get("pin") != self.device.pin_code
-        ):
+        mac = data.get("mac")
+        if (mac != self.paired_mac and mac not in self.bonded) or data.get(
+            "pin"
+        ) != self.device.pin_code:
             return self._reply(method, url, {"success": False, "error": "not paired"})
         self.connected = True
+        self.connected_mac = mac
         return self._reply(method, url, {"success": True})
 
     async def _disconnect(self, method, url, data):
+        self.disconnects.append((data or {}).get("mac"))
         self.connected = False
         self.playing = False
         return self._reply(method, url, {"success": True})
@@ -115,14 +131,25 @@ class FakeRestServer:
                 self.playing = False
             self._polls_left -= 1
         devices = (
-            [{"mac": LIVE_MAC, "name": self.device.live_name}] if self.connected else []
+            [
+                {
+                    "mac": self.connected_mac,
+                    "name": self.names.get(self.connected_mac, self.device.live_name),
+                }
+            ]
+            if self.connected
+            else []
         )
         # Like the real server: is_playing is True while any target plays,
         # and sessions has one entry per target (upper-case MAC)
         sessions = []
         if self.playing:
             sessions.append(
-                {"target": LIVE_MAC, "file_path": "/tmp/a", "is_playing": True}
+                {
+                    "target": self.connected_mac or self.pair_mac,
+                    "file_path": "/tmp/a",
+                    "is_playing": True,
+                }
             )
         if self.other_playing:
             sessions.append(
@@ -157,7 +184,7 @@ class FakeRestServer:
     async def _stop(self, method, url, data):
         mac = (data or {}).get("mac")
         self.stops.append(mac)
-        if mac is None or mac.upper() == LIVE_MAC:
+        if mac is None or mac.upper() == (self.connected_mac or self.pair_mac):
             self.playing = False
         if mac is None or mac.upper() == OTHER_MAC:
             self.other_playing = False

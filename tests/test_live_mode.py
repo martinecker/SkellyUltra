@@ -406,8 +406,9 @@ async def test_live_mode_dropped_by_server_is_restored_in_background(
     coord = coordinator(hass, entry)
     client = entry.runtime_data.adapter.client
 
-    # The REST server lost the link (e.g. it restarted); pairing again is slow
+    # The REST server lost the link and the bond, so it pairs again (slow)
     rest_server.connected = False
+    rest_server.paired_mac = None
     rest_server.pair_gate = asyncio.Event()
     await advance(hass, 31)
     await wait_for(hass, rest_server.pair_started.is_set)
@@ -429,6 +430,7 @@ async def test_live_mode_off_cancels_background_restore(
     switch = await turn_on_live_mode(hass, entry, rest_server)
 
     rest_server.connected = False
+    rest_server.paired_mac = None  # bond lost too: it pairs again
     rest_server.pair_gate = asyncio.Event()
     await advance(hass, 31)
     await wait_for(hass, rest_server.pair_started.is_set)

@@ -26,11 +26,12 @@ from custom_components.skelly_ultra.const import (
 
 from .conftest import ADDRESS, advance
 from .device_sim import FakeSkellyDevice, Light
-from .rest_sim import FakeRestServer, Look
+from .rest_sim import LIVE_MAC, FakeRestServer, Look
 
 ADDRESS_2 = "AA:BB:CC:DD:EE:01"
 URL_1 = "http://localhost:8765"
 URL_2 = "http://rattles.local:8765"  # the mock matches hosts, not ports
+LIVE_MAC_2 = "11:22:33:44:55:77"
 
 
 @pytest.fixture(autouse=True)
@@ -149,16 +150,16 @@ class Skellys:
 async def skellys(hass: HomeAssistant, aioclient_mock, tts_entity) -> Skellys:
     """Two Ultra Skellys, Bones and Rattles, each with its own REST server."""
     result = Skellys()
-    for address, title, url in (
-        (ADDRESS, "Bones", URL_1),
-        (ADDRESS_2, "Rattles", URL_2),
+    for address, title, url, live_mac in (
+        (ADDRESS, "Bones", URL_1, LIVE_MAC),
+        (ADDRESS_2, "Rattles", URL_2, LIVE_MAC_2),
     ):
         device = FakeSkellyDevice(address=address)
         device.add_file("hello.mp3", duration=4)
         result.devices.append(device)
-        result.servers.append(
-            LoggingRestServer(result.log, title, aioclient_mock, device, url)
-        )
+        server = LoggingRestServer(result.log, title, aioclient_mock, device, url)
+        server.pair_mac = live_mac  # each Skelly's own speaker
+        result.servers.append(server)
         entry = MockConfigEntry(
             domain=DOMAIN,
             title=title,

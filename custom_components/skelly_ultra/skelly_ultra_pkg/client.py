@@ -45,6 +45,10 @@ def _is_proxy_session_lost(error: str) -> bool:
     )
 
 
+class LiveModeDeviceTakenError(RuntimeError):
+    """The classic BT device found by live name belongs to another Skelly."""
+
+
 def _is_bluez_backend(client: BleakClient) -> bool:
     """Check whether a connected BleakClient is using the BlueZ backend.
 
@@ -77,6 +81,15 @@ class SkellyClient:
         self.use_ble_proxy = use_ble_proxy
         self._client: BleakClient | None = None
         self._live_mode_client_address: str | None = None
+        # The classic BT MAC live mode connected to before (see
+        # set_live_mode_mac_memory). Live names aren't unique: two Skellys
+        # can share one, so the MAC is tried first.
+        self._remembered_live_mac: str | None = None
+        self._live_mac_taken: Callable[[str, str | None], str | None] | None = None
+        self._save_live_mac: Callable[[str | None], None] | None = None
+        # The MAC found by name while live mode connects to it, so another
+        # Skelly connecting at the same time doesn't take it too
+        self._pending_live_mac: str | None = None
         self._notification_handler: Callable[[Any, bytes], None] = (
             parser.handle_notification
         )
@@ -1048,6 +1061,78 @@ class SkellyClient:
             commands.query_device_params(), parser.DeviceParamsEvent, timeout
         )
 
+    def set_live_mode_mac_memory(
+        self,
+        mac: str | None,
+        *,
+        is_taken: Callable[[str, str | None], str | None] | None = None,
+        save: Callable[[str | None], None] | None = None,
+    ) -> None:
+        """Set the classic BT MAC that live mode connected to before.
+
+        connect_live_mode tries that MAC first and pairs by live name only if
+        it fails, or if the device there now has another name. is_taken(mac,
+        live_name) returns the name of another Skelly the MAC belongs to, or
+        None (a MAC found by that name is refused then; without live_name,
+        any claim counts); save(mac) is called when the remembered MAC
+        changes (None: forgotten).
+        """
+        self._remembered_live_mac = mac.upper() if mac else None
+        self._live_mac_taken = is_taken
+        self._save_live_mac = save
+
+    @property
+    def remembered_live_mac(self) -> str | None:
+        """The classic BT MAC live mode connected to before, if any."""
+        return self._remembered_live_mac
+
+    @property
+    def live_macs_in_use(self) -> set[str]:
+        """The classic BT MACs this Skelly's live mode uses (upper case).
+
+        The one connected, the one being connected to and the remembered one.
+        """
+        return {
+            mac.upper()
+            for mac in (
+                self._live_mode_client_address,
+                self._pending_live_mac,
+                self._remembered_live_mac,
+            )
+            if mac
+        }
+
+    def _remember_live_mac(self, mac: str | None) -> None:
+        mac = mac.upper() if mac else None
+        if mac == self._remembered_live_mac:
+            return
+        self._remembered_live_mac = mac
+        if self._save_live_mac is not None:
+            try:
+                self._save_live_mac(mac)
+            except Exception:
+                logger.exception("Failed to save the live-mode MAC")
+
+    async def _live_device_name(self, mac: str) -> str | None:
+        """The name the REST server shows for the connected device mac."""
+        try:
+            status = await self.get_audio_status_live_mode()
+        except Exception:  # noqa: BLE001
+            return None
+        for device in status.get("bluetooth", {}).get("devices", []):
+            if (device.get("mac") or "").upper() == mac.upper():
+                return device.get("name")
+        return None
+
+    async def _connect_live_mac(
+        self, mac_address: str, bt_pin: str, timeout: float
+    ) -> str | None:
+        """Connect live mode to mac_address, and remember it on success."""
+        result = await self._connect_by_mac(mac_address, bt_pin, timeout)
+        if result:
+            self._remember_live_mac(result)
+        return result
+
     # Private helper methods for connect_live_mode
 
     async def _get_live_name_for_connection(self) -> str | None:
@@ -1529,8 +1614,11 @@ class SkellyClient:
         1. Query the device for its live name (uses the existing BLE connection)
         2. Retrieve the current PIN code from the device parameters
         3. Send the enable_classic_bt command to expose a classic Bluetooth device
-        4. Attempt automated pairing via REST server (requires root on server)
-        5. If pairing succeeds, connect by MAC address
+        4. If live mode connected before, connect to that MAC again
+        5. Otherwise, or if that fails, pair by live name via the REST server
+           (requires root on server). A MAC that belongs to another Skelly
+           (live names aren't unique) is refused.
+        6. If pairing succeeds, connect by MAC address
 
         Args:
             timeout: Server-side timeout for pairing/connection operations (default 30s).
@@ -1539,6 +1627,10 @@ class SkellyClient:
         Returns:
             The MAC address of the connected classic BT device on success,
             or None on failure.
+
+        Raises:
+            LiveModeDeviceTakenError: the device found by name belongs to
+                another Skelly (see set_live_mode_mac_memory)
 
         Note:
             This method requires the Skelly device to be already connected via BLE
@@ -1565,12 +1657,45 @@ class SkellyClient:
             logger.error("Failed to enable classic Bluetooth advertising")
             return None
 
+        # Step 4: The MAC live mode connected to before
+        remembered = self._remembered_live_mac
+        if remembered:
+            result = await self._connect_live_mac(remembered, bt_pin, timeout)
+            if result:
+                # The device may now be another Skelly's: it was renamed, or
+                # this one got it by mistake. Keep it only if it carries this
+                # Skelly's name (or the server doesn't say).
+                name = await self._live_device_name(result)
+                if not name or name.casefold() == live_name.casefold():
+                    return result
+                logger.warning(
+                    "The classic BT device %s is now named %s, not %s; "
+                    "forgetting it and looking for %s by name",
+                    result,
+                    name,
+                    live_name,
+                    live_name,
+                )
+                # Disconnected only if no other Skelly uses it
+                if self._live_mac_taken is None or (
+                    self._live_mac_taken(result.upper(), None) is None
+                ):
+                    await self.disconnect_live_mode()
+                self._live_mode_client_address = None
+                self._remember_live_mac(None)
+            else:
+                logger.warning(
+                    "Couldn't connect live mode to %s again; looking for %s by name",
+                    remembered,
+                    live_name,
+                )
+
         logger.info(
             "Requesting REST server to pair and connect to classic BT device: %s",
             live_name,
         )
 
-        # Step 4: Attempt automated pairing (requires root privileges on server)
+        # Step 5: Attempt automated pairing (requires root privileges on server)
         mac_address = await self._attempt_automated_pairing(
             live_name,
             bt_pin,
@@ -1582,6 +1707,25 @@ class SkellyClient:
                 live_name,
             )
             return None
+        owner = (
+            self._live_mac_taken(mac_address.upper(), live_name)
+            if self._live_mac_taken is not None
+            else None
+        )
+        if owner is not None:
+            # Found connected by name, it was taken as this Skelly's
+            if self._live_mode_client_address == mac_address:
+                self._live_mode_client_address = None
+            raise LiveModeDeviceTakenError(
+                f"The classic Bluetooth device {mac_address} named {live_name} "
+                f"belongs to the Skelly {owner}. Give one of them another name "
+                "(in the DecorPro app or the web controller), or remove that "
+                "Skelly from Home Assistant if it's gone, then try again."
+            )
 
-        # Step 5: Connect by MAC address
-        return await self._connect_by_mac(mac_address, bt_pin, timeout)
+        # Step 6: Connect by MAC address
+        self._pending_live_mac = mac_address
+        try:
+            return await self._connect_live_mac(mac_address, bt_pin, timeout)
+        finally:
+            self._pending_live_mac = None

@@ -8,6 +8,9 @@ DOMAIN = "skelly_ultra"
 CONF_SERVER_URL = "server_url"
 CONF_USE_BLE_PROXY = "use_ble_proxy"
 DEFAULT_SERVER_URL = "http://localhost:8765"
+# Entry data, not set by the user: the classic BT MAC live mode connected to
+# (live names aren't unique, so it's connected to again by MAC)
+CONF_LIVE_MODE_MAC = "live_mode_mac"
 
 # Options flow: show the Skelly sidebar panel (on when any loaded entry has it on)
 CONF_SHOW_PANEL = "show_panel"
