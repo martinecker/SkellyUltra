@@ -221,7 +221,7 @@ No reply is known for F1–F6.
 | C5 | `CMD_RESUME_SEND` | *unknown* | BBC5 | Listed for completeness. The app never sends it, though it parses BBC5. |
 | C6 | `CMD_PLAY_STOP_FILE` | serial u16, `01` play / `00` stop | BBC6 | Play or stop one file |
 | C7 | `CMD_DELETE_FILE` | serial u16, cluster u32 | BBC7 | Delete a file |
-| C8 | `CMD_FORMAT_DEVICE` | `00` | BBC8 | Erase every file, the default sounds included ([§12](#12-playback-delete-and-format)) |
+| C8 | `CMD_FORMAT_DEVICE` | `00` | BBC8 | Erase the uploaded files (the default sounds stay) and turn show mode on ([§12](#12-playback-delete-and-format)) |
 | C9 | `CMD_SET_FILE_ORDER` | total u8, position u8 (1-based), serial u16, name | none | Put one file into the play order ([§11](#11-play-order)) |
 
 ### Wi-Fi (not used by any known product)
@@ -457,7 +457,7 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - **C6** plays or stops one file by serial. BBC6 reports playing (1/0) and the file's duration in seconds, and comes again when the file ends. **FC** pauses or resumes the device's own playback.
 - **Querying during playback:** while a file plays, a burst of queries (the capacity query in particular) can stop it. The integration holds off polling while a file plays.
 - **C7** deletes a file by serial and cluster. Afterwards the app writes the play order again without the deleted file.
-- **C8** formats the storage: the app lists it as a factory reset. The files the device came with stay, the other files go, the settings records go back to one per remaining file (D2 byte 6), and the Classic BT and live names go back to their defaults.
+- **C8** formats the storage: the app lists it as a factory reset. The files the device came with stay, the other files go, the settings records go back to one per remaining file (D2 byte 6), and the Classic BT and live names go back to their defaults. The device also turns show mode on (BBE0 byte 20); to leave it, hold the device's mode button for 7–10 s.
 
 **Settings records.** The device keeps one record of movement, eye and light settings per file. D2's byte 6 counts them:
 
@@ -526,6 +526,6 @@ The app asks LAME for 16 kbps; LAME raises it to 32, the lowest bitrate MPEG-1 a
 | **New file and the play order** | Uploading a new file garbles the play order ([§11](#11-play-order)). |
 | **Play order over 10** | Play order positions past 10 overwrite the live settings in flash ([§11](#11-play-order)). |
 | **Settings after power-up** | After a power-up the device may show a different look than it reports in BBE1, until the first light write. This integration's "HA controls settings" option sends the live settings on every connect for that reason. |
-| **Show mode** | With show (demo) mode on (BBE0 byte 20), the device plays its demo. The app doesn't upload then, and this integration asks for normal mode. Holding the device's button for about 10 s leaves show mode. |
+| **Show mode** | With show (demo) mode on (BBE0 byte 20), the device plays its demo. The app doesn't upload then, and this integration asks for normal mode. A format (C8) turns show mode on. Holding the device's mode button for 7–10 s leaves show mode. |
 | **Stray file info** | A BBD0 can arrive outside a D0 listing, and a listing's total can change midway when files change. Clients should start a listing over when the total changes. |
 | **Lost connection** | The 12 ft Skelly occasionally resets itself (the link drops with "Remote User Terminated"); the cause is on the device side. |
