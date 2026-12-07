@@ -882,8 +882,18 @@ class SkellyClient:
         )
         return ev.success
 
-    async def format_device(self) -> None:
-        await self.send_command(commands.format_device())
+    async def format_device(self, timeout: float = 30.0) -> bool:
+        """Format the device's storage and wait for it to report the result.
+
+        See commands.format_device for what a format does. Returns True if
+        the device reports it done.
+
+        Raises:
+            TimeoutError: If no result arrives within the timeout
+            ConnectionLostError: If the connection drops while waiting
+        """
+        ev = await self._request(commands.format_device(), parser.FormatEvent, timeout)
+        return ev.result == 0
 
     async def get_file_list(self, timeout: float = 10.0) -> list[parser.FileInfoEvent]:
         """Query list of files and await all FileInfoEvents from the device.

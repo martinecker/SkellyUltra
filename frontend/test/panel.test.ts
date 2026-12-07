@@ -91,8 +91,9 @@ function fakeHass(
 	const hass = {
 		connection,
 		user: { name: "Martin", is_admin: true },
-		callWS: vi.fn(async (msg: Record<string, unknown>) =>
-			msg.type === "skelly_ultra/devices/list" ? devices : payload,
+		callWS: vi.fn(
+			async (msg: Record<string, unknown>): Promise<unknown> =>
+				msg.type === "skelly_ultra/devices/list" ? devices : payload,
 		),
 		callService: vi.fn().mockResolvedValue({ context: {} }),
 	};
@@ -2424,6 +2425,124 @@ describe("panel", () => {
 			const { hass } = fakeHass(one, { ...idlePayload, available: false });
 			const panel = await showPanel(hass);
 			expect(addButton(panel).disabled).toBe(true);
+		});
+	});
+
+	describe("format", () => {
+		const formatButton = (panel: Panel) =>
+			view(panel).querySelector("button.format") as HTMLButtonElement | null;
+		const dialog = (panel: Panel) =>
+			confirmDialog(panel).querySelector("dialog") as HTMLDialogElement;
+
+		// callWS answering the format code and the format like the backend
+		function formattingHass(formatError?: { code: string; message: string }) {
+			const fake = fakeHass(one);
+			const answer = fake.hass.callWS.getMockImplementation();
+			fake.hass.callWS.mockImplementation(
+				async (msg: Record<string, unknown>) => {
+					if (msg.type === "skelly_ultra/device/format_code") {
+						return { entry_id: SANTA_ENTRY, code: "c0de", expires_in: 30 };
+					}
+					if (msg.type === "skelly_ultra/device/format") {
+						if (formatError) {
+							throw formatError;
+						}
+						return {};
+					}
+					return answer?.(msg);
+				},
+			);
+			return fake;
+		}
+
+		const formatCalls = (hass: ReturnType<typeof fakeHass>["hass"]) =>
+			hass.callWS.mock.calls
+				.map(([msg]) => msg)
+				.filter((msg) => String(msg.type).startsWith("skelly_ultra/device/"));
+
+		it("formats only after confirming, with a fresh code", async () => {
+			const messages = toasts();
+			const { hass } = formattingHass();
+			const panel = await showPanel(hass);
+
+			formatButton(panel)?.click();
+			await settle(panel);
+			expect(dialog(panel).open).toBe(true);
+			const shown = dialog(panel).textContent ?? "";
+			expect(shown).toContain("can't be undone");
+			expect(shown).toContain("deletes every uploaded file");
+			expect(shown).toContain(
+				"hold the mode button on the Skelly for 7-10 seconds",
+			);
+			expect(confirmDialog(panel).querySelectorAll("li")).toHaveLength(3);
+			(
+				confirmDialog(panel).querySelector("button.cancel") as HTMLElement
+			).click();
+			await settle(panel);
+			expect(formatCalls(hass)).toEqual([]);
+
+			formatButton(panel)?.click();
+			await settle(panel);
+			(
+				confirmDialog(panel).querySelector("button.confirm") as HTMLElement
+			).click();
+			await settle(panel);
+			expect(formatCalls(hass)).toEqual([
+				{ type: "skelly_ultra/device/format_code", device_id: DEVICE_ID },
+				{
+					type: "skelly_ultra/device/format",
+					entry_id: SANTA_ENTRY,
+					code: "c0de",
+				},
+			]);
+			expect(messages.at(-1)).toContain("Formatted");
+			expect(messages.at(-1)).toContain("7-10 seconds");
+			expect(formatButton(panel)?.disabled).toBe(false);
+		});
+
+		it("shows a failed format as a toast", async () => {
+			const messages = toasts();
+			const { hass } = formattingHass({
+				code: "format_failed",
+				message: "The device is not connected",
+			});
+			const panel = await showPanel(hass);
+
+			formatButton(panel)?.click();
+			await settle(panel);
+			(
+				confirmDialog(panel).querySelector("button.confirm") as HTMLElement
+			).click();
+			await settle(panel);
+			expect(messages.at(-1)).toBe(
+				"The format didn't complete: The device is not connected",
+			);
+			expect(formatButton(panel)?.disabled).toBe(false);
+		});
+
+		it("is only offered to admins", async () => {
+			const { hass } = fakeHass(one);
+			hass.user.is_admin = false;
+			const panel = await showPanel(hass);
+			expect(formatButton(panel)).toBeNull();
+		});
+
+		it("waits while a file is being sent", async () => {
+			const { hass } = fakeHass(one, {
+				...idlePayload,
+				transfer: { ...idlePayload.transfer, in_progress: true },
+			});
+			const panel = await showPanel(hass);
+			expect(formatButton(panel)?.disabled).toBe(true);
+			expect(formatButton(panel)?.title).toContain(
+				"no file is being read or sent",
+			);
+		});
+
+		it("waits while the Skelly is disconnected", async () => {
+			const { hass } = fakeHass(one, { ...idlePayload, available: false });
+			const panel = await showPanel(hass);
+			expect(formatButton(panel)?.disabled).toBe(true);
 		});
 	});
 });

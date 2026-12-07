@@ -43,8 +43,30 @@
     }
   },
   "options": {
+    "abort": {
+      "formatted": "The Skelly was formatted. It is in show mode now: hold its mode button for 7-10 seconds to leave show mode, so it takes uploads again.",
+      "format_failed": "The format didn't complete: {error}",
+      "not_loaded": "The Skelly isn't set up right now, so it can't be formatted."
+    },
+    "error": {
+      "confirm_required": "Tick the box to confirm the format."
+    },
     "step": {
       "init": {
+        "title": "Configure {name}",
+        "menu_options": {
+          "options": "Options",
+          "format": "Format the device"
+        }
+      },
+      "format": {
+        "title": "Format {name}?",
+        "description": "A format can't be undone. It:\n\n- deletes every uploaded file (the Skelly's own default sounds normally stay), with their light, movement and eye settings\n- sets the Bluetooth and live names back to their defaults\n- puts the Skelly into show mode. To leave show mode, hold the mode button on the Skelly for 7-10 seconds. It takes no uploads until then.\n\nThe Skelly must be connected, and not playing a file or receiving one.",
+        "data": {
+          "confirm": "I understand that this deletes my uploaded files"
+        }
+      },
+      "options": {
         "title": "Skelly options",
         "data": {
           "show_panel": "Show the Skelly sidebar panel",
@@ -426,6 +448,10 @@
     }
   },
   "issues": {
+    "show_mode": {
+      "title": "{name} is in show mode",
+      "description": "{name} is in show (demo) mode, for example after a format. In show mode it plays its demo and takes no uploads.\n\nTo leave show mode, hold the mode button on the Skelly for 7-10 seconds. This notice goes away once Home Assistant reads normal mode from the Skelly again."
+    },
     "play_order_too_long": {
       "title": "{name} has too many enabled files",
       "fix_flow": {

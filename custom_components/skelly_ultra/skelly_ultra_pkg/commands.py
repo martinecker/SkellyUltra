@@ -477,9 +477,12 @@ def cancel_send() -> bytes:
 
 
 def format_device() -> bytes:
-    """C8: erase every file on the device, the default sounds included.
+    """C8: format the device's storage.
 
-    Reply: BBC8. Cannot be undone.
+    The uploaded files go, the default sounds stay, the settings records go
+    back to one per remaining file, the Classic BT and live names go back to
+    their defaults, and the device turns show mode on (PROTOCOL.md, section
+    12). Reply: BBC8 00 when done. Cannot be undone.
     """
     return build_cmd(const.CMD_FORMAT_DEVICE)
 

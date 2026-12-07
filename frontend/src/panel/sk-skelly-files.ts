@@ -13,9 +13,11 @@ import {
 	stopFile,
 } from "../api/actions";
 import {
+	formatDevice,
 	formatFree,
 	orderedFiles,
 	refreshFiles,
+	requestFormatCode,
 	shortenPlayOrder,
 } from "../api/files";
 import { FilesSubscription } from "../api/files-subscription";
@@ -113,6 +115,8 @@ export class SkSkellyFiles extends LitElement {
 	@state() private _refreshing = false;
 	// The too-long play order is being cut
 	@state() private _shortening = false;
+	// entry_id of the Skelly being formatted
+	@state() private _formattingEntry?: string;
 	@state() private _cancelling = false;
 	// The play order the table shows until the Skelly reports it
 	@state() private _order?: PendingOrder;
@@ -230,9 +234,20 @@ export class SkSkellyFiles extends LitElement {
 				cursor: pointer;
 			}
 
+			.footer {
+				display: flex;
+				justify-content: flex-end;
+				margin-top: 8px;
+			}
+
+			button.format {
+				color: var(--error-color, #db4437);
+			}
+
 			button.refresh,
 			button.add,
-			button.shorten {
+			button.shorten,
+			button.format {
 				display: inline-flex;
 				align-items: center;
 				gap: 4px;
@@ -258,7 +273,8 @@ export class SkSkellyFiles extends LitElement {
 
 			button.refresh:disabled,
 			button.add:disabled,
-			button.shorten:disabled {
+			button.shorten:disabled,
+			button.format:disabled {
 				color: var(--disabled-text-color, #999);
 				cursor: default;
 			}
@@ -320,7 +336,11 @@ export class SkSkellyFiles extends LitElement {
 		const transferring = transfer?.in_progress === true;
 		// The backend is reading the file list (e.g. after a transfer)
 		const reading = live && payload.refreshing;
-		const readOnly = !live || !payload.available || !this._actionTarget;
+		const readOnly =
+			!live ||
+			!payload.available ||
+			!this._actionTarget ||
+			this._formattingEntry === payload.entry_id;
 		const addBlocked = this._addBlockedReason(live, payload);
 		return html`
 			<div class="status">
@@ -447,6 +467,7 @@ export class SkSkellyFiles extends LitElement {
 						></sk-file-table>`
 					: nothing
 			}
+			${this._renderFormat(live, payload)}
 			<sk-edit-dialog
 				.profile=${payload?.device_profile}
 				.file=${this._editedFile(payload)}
@@ -543,6 +564,93 @@ export class SkSkellyFiles extends LitElement {
 			this._toast(strings.shortenOrderFailed(errorMessage(err)));
 		} finally {
 			this._shortening = false;
+		}
+	}
+
+	// Only for admins: the backend refuses everyone else
+	private _renderFormat(live: boolean, payload: FilesPayload | undefined) {
+		if (!payload || this.hass?.user?.is_admin !== true) {
+			return nothing;
+		}
+		const blocked = this._formatBlockedReason(live, payload);
+		return html`<div class="footer">
+			<button
+				class="format"
+				title=${blocked ?? strings.formatButtonTitle}
+				?disabled=${blocked !== undefined}
+				@click=${this._format}
+			>
+				<ha-icon icon="mdi:delete-sweep"></ha-icon>
+				<span class="label">
+					${
+						this._formattingEntry === payload.entry_id
+							? strings.formatting
+							: strings.format
+					}
+				</span>
+			</button>
+		</div>`;
+	}
+
+	private _formatBlockedReason(
+		live: boolean,
+		payload: FilesPayload,
+	): string | undefined {
+		if (this._formattingEntry !== undefined) {
+			return this._formattingEntry === payload.entry_id
+				? strings.formatting
+				: strings.formatOther;
+		}
+		if (
+			!live ||
+			!payload.available ||
+			!this._actionTarget ||
+			payload.refreshing ||
+			payload.transfer.in_progress ||
+			this._sending !== undefined ||
+			this.sendingTo === payload.entry_id
+		) {
+			return strings.formatBusy;
+		}
+		return undefined;
+	}
+
+	private async _format() {
+		const hass = this.hass;
+		const device = this.device;
+		const confirm = this.renderRoot.querySelector<SkConfirm>("sk-confirm");
+		if (!hass || !device || !confirm || this._formattingEntry !== undefined) {
+			return;
+		}
+		const name = this._payload?.name ?? device.name;
+		const confirmed = await confirm.ask({
+			title: strings.formatTitle(name),
+			message: strings.formatMessage,
+			details: strings.formatDetails,
+			confirmLabel: strings.formatConfirm,
+			destructive: true,
+		});
+		// The card may now show another Skelly, or another format started
+		if (
+			!confirmed ||
+			this.device !== device ||
+			this._formattingEntry !== undefined
+		) {
+			return;
+		}
+		this._formattingEntry = device.entry_id;
+		try {
+			const { entry_id, code } = await requestFormatCode(
+				hass,
+				targetOf(device),
+			);
+			// The new file list arrives through the subscription as well
+			await formatDevice(hass, entry_id, code);
+			this._toast(strings.formatDone(name));
+		} catch (err) {
+			this._toast(strings.formatFailed(errorMessage(err)));
+		} finally {
+			this._formattingEntry = undefined;
 		}
 	}
 
@@ -955,6 +1063,9 @@ export class SkSkellyFiles extends LitElement {
 		}
 		if (payload.refreshing) {
 			return strings.readingBusy;
+		}
+		if (this._formattingEntry === payload.entry_id) {
+			return strings.formatting;
 		}
 		return undefined;
 	}

@@ -1,4 +1,4 @@
-import { css, html, LitElement } from "lit";
+import { css, html, LitElement, nothing } from "lit";
 import { query, state } from "lit/decorators.js";
 import { strings } from "../strings";
 import { dialogSurfaceStyles, sharedStyles } from "../styles";
@@ -6,6 +6,8 @@ import { dialogSurfaceStyles, sharedStyles } from "../styles";
 export interface ConfirmOptions {
 	title: string;
 	message: string;
+	// Shown as a list below the message
+	details?: readonly string[];
 	confirmLabel: string;
 	// Styles the confirm button as a destructive action
 	destructive?: boolean;
@@ -36,6 +38,15 @@ export class SkConfirm extends LitElement {
 			p {
 				margin: 0 0 24px;
 				word-break: break-word;
+			}
+
+			ul {
+				margin: -12px 0 24px;
+				padding-left: 20px;
+			}
+
+			li {
+				margin-bottom: 4px;
 			}
 
 			.buttons {
@@ -90,6 +101,13 @@ export class SkConfirm extends LitElement {
 			>
 				<h2 id="title">${options?.title}</h2>
 				<p>${options?.message}</p>
+				${
+					options?.details?.length
+						? html`<ul>
+								${options.details.map((detail) => html`<li>${detail}</li>`)}
+							</ul>`
+						: nothing
+				}
 				<div class="buttons">
 					<button class="cancel" @click=${() => this._answer(false)}>
 						${strings.cancel}

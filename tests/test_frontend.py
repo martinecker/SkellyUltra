@@ -19,6 +19,8 @@ from custom_components.skelly_ultra.const import (
     DOMAIN,
 )
 
+from .conftest import open_options_form
+
 BUNDLE = frontend.FRONTEND_DIR / frontend.BUNDLE_NAME
 
 
@@ -41,7 +43,7 @@ def extra_module_urls(hass: HomeAssistant) -> frozenset[str]:
 
 async def set_show_panel(hass: HomeAssistant, entry, show: bool) -> dict:
     """Change the option through the options flow, as a user would."""
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await open_options_form(hass, entry)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_SHOW_PANEL: show}
@@ -130,14 +132,14 @@ async def test_option_hides_and_shows_the_panel(
 
 async def test_options_form_shows_the_current_value(hass, setup_integration):
     entry = setup_integration
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await open_options_form(hass, entry)
     key = next(k for k in result["data_schema"].schema if k == CONF_SHOW_PANEL)
     assert key.default() is True
 
     await hass.config_entries.options.async_configure(
         result["flow_id"], {CONF_SHOW_PANEL: False}
     )
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await open_options_form(hass, entry)
     key = next(k for k in result["data_schema"].schema if k == CONF_SHOW_PANEL)
     assert key.default() is False
 

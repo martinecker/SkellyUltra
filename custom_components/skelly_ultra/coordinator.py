@@ -35,6 +35,7 @@ from .play_order_issue import (
 )
 from .playback_guard import PlaybackGuard
 from .settings_sync import SettingsSync
+from .show_mode_issue import async_update_show_mode_issue
 from .skelly_ultra_pkg import parser
 from .skelly_ultra_pkg.client import ConnectionLostError
 from .skelly_ultra_pkg.constants import MAX_PLAY_ORDER_LENGTH
@@ -92,6 +93,8 @@ class SkellyCoordinator(DataUpdateCoordinator):
         # since its live settings were last sent again, or 0. Kept in the
         # repair issue across restarts.
         self._play_order_overflow = async_play_order_overflow(hass, entry.entry_id)
+        # Set while the device is in show mode and that was logged
+        self._show_mode_logged = False
         self._initial_update_done = False
         self._data_counters: dict[str, int] = {}
         # Firmware version number (e.g. 68 for v68), read on every connect;
@@ -770,11 +773,20 @@ class SkellyCoordinator(DataUpdateCoordinator):
                     getattr(device_params, "show_mode", None) if device_params else None
                 )
 
-                # Check if device is in show mode (show_mode=1) on initial update
-                if show_mode == 1 and self.data is None:
-                    self._logger.error(
-                        "Device is in SHOW MODE - This integration requires the device to be in normal mode. "
-                        "To switch out of show mode, hold the button on the Skelly device for about 10 seconds until it beeps."
+                # In show mode the device doesn't take uploads, and only its
+                # mode button turns it off: a Repairs issue says how
+                if show_mode is not None:
+                    if show_mode == 1 and not self._show_mode_logged:
+                        self._logger.warning(
+                            "Device is in show mode, so it can't take uploads. "
+                            "Hold its mode button for 7-10 seconds to leave it."
+                        )
+                    self._show_mode_logged = show_mode == 1
+                    async_update_show_mode_issue(
+                        self.hass,
+                        self._entry.entry_id,
+                        self._entry.title or "Skelly Ultra",
+                        show_mode == 1,
                     )
 
                 data = {

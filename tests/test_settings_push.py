@@ -29,7 +29,7 @@ from custom_components.skelly_ultra.const import (
 )
 from custom_components.skelly_ultra.skelly_ultra_pkg.constants import LightScene
 
-from .conftest import ADDRESS, advance, coordinator, entity_id
+from .conftest import ADDRESS, advance, coordinator, entity_id, open_options_form
 
 VOLUME = b"\xaa\xfa"
 BRIGHTNESS = b"\xaa\xf3"
@@ -277,7 +277,7 @@ async def test_push_button_unavailable_while_disconnected(
 
 async def test_options_flow_sets_ha_controls_settings(hass, setup_integration):
     entry = setup_integration
-    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await open_options_form(hass, entry)
     assert result["type"] is FlowResultType.FORM
     result = await hass.config_entries.options.async_configure(
         result["flow_id"], {"show_panel": True, CONF_HA_CONTROLS_SETTINGS: True}

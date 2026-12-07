@@ -304,6 +304,7 @@ For each device the panel shows its connection status, free space and files, wit
 - ➕ **Add a file** from your computer (**Upload**, administrators only), from Home Assistant's **Media library**, from a **URL**, or record it with any **Text to speech** engine. Uploaded files are kept in Media › My media › skelly_ultra, so you can send them again later.
 - 🗑️ **Delete** a file
 - 🔄 **Refresh** the file list from the device. **Details** shows each file's index and cluster.
+- 🧹 **Format** the device (administrators only; see [Formatting a Skelly](#formatting-a-skelly))
 
 <p>
   <img src="screenshots/edit-file.png" alt="Editing a file's movement, eye icon and lights" width="49%">
@@ -940,6 +941,15 @@ data:
 - The service refreshes the device's file list before deleting (to resolve the file) and again afterward to confirm the change
 - Deletion is confirmed with the device before the service call returns; an error is raised if the device doesn't confirm within the timeout
 
+#### Formatting a Skelly
+
+A format deletes every uploaded file with its light, movement and eye settings (the Skelly's own default sounds normally stay), sets the Bluetooth and live names back to their defaults, and puts the Skelly into **show mode**. It can't be undone, so there is no action for it, and an automation can't start one. An administrator can format a Skelly in two places, both of which ask for confirmation first:
+
+- the **Format…** button at the bottom of the device's files in the Skelly panel
+- **Settings** → **Devices & Services** → **Skelly Ultra** → **Configure** on the device → **Format the device**
+
+The Skelly must be connected, and not playing a file or receiving one. In show mode the Skelly plays its demo and takes no uploads: to leave it, hold the mode button on the Skelly for 7-10 seconds. While a Skelly is in show mode, a **Repairs** issue says so; it goes away once Home Assistant reads normal mode again.
+
 #### Edit File Service
 
 Change the movement, eye icon, lights and light scene a file uses while it plays. Give the file by `filename`, or by `file_index` and `cluster`. Anything you leave out keeps its current value, and only values that actually change are sent to the device.
@@ -1005,11 +1015,12 @@ file_order:
 
 #### Websocket API for a File Manager UI
 
-For a dashboard card or panel, these websocket commands return everything needed to show and edit the files on a device. Changes go through the actions above (`send_file`, `edit_file`, `set_file_order`, `delete_file`); the one command that changes the device is `skelly_ultra/files/shorten_play_order`, which repairs a too-long play order.
+For a dashboard card or panel, these websocket commands return everything needed to show and edit the files on a device. Changes go through the actions above (`send_file`, `edit_file`, `set_file_order`, `delete_file`); the commands that change the device are `skelly_ultra/files/shorten_play_order`, which repairs a too-long play order, and the two-step format.
 
 - `skelly_ultra/files/list`: returns the payload once. Pass `refresh: true` to read the file list from the device first (skipped while it's disconnected or playing a file).
 - `skelly_ultra/files/subscribe`: sends the payload right away and again whenever it changes (file list, play order, free storage, availability, upload progress).
 - `skelly_ultra/files/shorten_play_order`: cuts a play order longer than the Skelly holds to its first 10 files and sends the live lights and eye icon again (the fix of the Repairs issue). Returns `{file_order: [...]}`.
+- `skelly_ultra/device/format_code` and `skelly_ultra/device/format` (administrators only): formats a Skelly in two steps, so that only a person who confirmed it formats. The first returns `{entry_id, code, expires_in}`; the second, with `entry_id` and that `code`, formats and answers once the Skelly has formatted and its files were read again. A code works once, for one Skelly, for `expires_in` (30) seconds, and any wrong try uses it up. Errors: `invalid_code`, `format_failed`.
 - `skelly_ultra/devices/list`: lists the loaded Skellies (`entry_id`, `device_id`, `name`, `type`, `available`, `upload_target`), for a device picker. Unlike Home Assistant's device registry commands, users who aren't admins can use it too.
 
 The files commands take `entry_id` or `device_id`, or neither if you have only one Skelly.

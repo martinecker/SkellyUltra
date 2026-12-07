@@ -254,6 +254,25 @@ export const strings = {
 	deleteMessage: (name: string) =>
 		`Delete ${name} from the Skelly? This can't be undone.`,
 	cancel: "Cancel",
+	// Format
+	format: "Format…",
+	formatButtonTitle:
+		"Delete every uploaded file from this Skelly and put it into show mode",
+	formatBusy:
+		"Wait until the Skelly is connected and no file is being read or sent",
+	formatTitle: (name: string) => `Format ${name}?`,
+	formatMessage: "A format can't be undone. It:",
+	formatDetails: [
+		"deletes every uploaded file, with its light, movement and eye settings (the Skelly's own default sounds normally stay)",
+		"sets the Bluetooth and live names back to their defaults",
+		"puts the Skelly into show mode. To leave show mode, hold the mode button on the Skelly for 7-10 seconds. It takes no uploads until then.",
+	],
+	formatConfirm: "Format",
+	formatting: "Formatting…",
+	formatDone: (name: string) =>
+		`Formatted ${name}. Hold its mode button for 7-10 seconds to leave show mode.`,
+	formatFailed: (message: string) => `The format didn't complete: ${message}`,
+	formatOther: "Wait until the other Skelly has formatted",
 	// Live controls (panel and card)
 	liveControls: "Live controls",
 	liveNone:

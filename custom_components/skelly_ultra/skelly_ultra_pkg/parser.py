@@ -100,7 +100,7 @@ class DeleteFileEvent:
 
 @dataclass
 class FormatEvent:
-    success: int
+    result: int  # 0 == done
 
 
 @dataclass
@@ -345,8 +345,7 @@ def parse_notification(
         return DeleteFileEvent(success=(success == 0))
 
     if hexstr.startswith(const.RESP_FORMAT):
-        success = int(hexstr[4:6], 16)
-        return FormatEvent(success=success)
+        return FormatEvent(result=int(hexstr[4:6], 16))
 
     if hexstr.startswith(const.RESP_CAPACITY):
         capacity = int(hexstr[4:12], 16)

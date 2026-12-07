@@ -13,6 +13,7 @@ from homeassistant import config_entries
 from homeassistant.components import bluetooth
 from homeassistant.const import CONF_ADDRESS, CONF_NAME
 from homeassistant.core import callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import (
@@ -481,9 +482,47 @@ class SkellyFlowHandler(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class SkellyOptionsFlow(config_entries.OptionsFlow):
-    """Options for a Skelly: the sidebar panel, and whether HA controls its settings."""
+    """Options for a Skelly (the sidebar panel, whether HA controls its
+    settings), and formatting its storage.
+    """
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
+        """Offer the options and the format."""
+        return self.async_show_menu(
+            step_id="init",
+            menu_options=["options", "format"],
+            description_placeholders={"name": self.config_entry.title},
+        )
+
+    async def async_step_format(self, user_input: dict[str, Any] | None = None):
+        """Format the device once the person ticked that they understand."""
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            if not user_input.get("confirm"):
+                errors["confirm"] = "confirm_required"
+            elif self.config_entry.state is not config_entries.ConfigEntryState.LOADED:
+                return self.async_abort(reason="not_loaded")
+            else:
+                # Not at the top: it imports the upload code, which a config
+                # flow doesn't need
+                from .device_format import async_format_device
+
+                try:
+                    await async_format_device(self.hass, self.config_entry.entry_id)
+                except HomeAssistantError as err:
+                    return self.async_abort(
+                        reason="format_failed",
+                        description_placeholders={"error": str(err)},
+                    )
+                return self.async_abort(reason="formatted")
+        return self.async_show_form(
+            step_id="format",
+            data_schema=vol.Schema({vol.Required("confirm", default=False): bool}),
+            errors=errors,
+            description_placeholders={"name": self.config_entry.title},
+        )
+
+    async def async_step_options(self, user_input: dict[str, Any] | None = None):
         """Show the options form, then save it."""
         if user_input is not None:
             # Keep the other options (the Connected and Live Mode switch states)
@@ -507,4 +546,4 @@ class SkellyOptionsFlow(config_entries.OptionsFlow):
                 ): bool,
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(step_id="options", data_schema=schema)

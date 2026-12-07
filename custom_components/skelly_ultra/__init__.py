@@ -33,6 +33,7 @@ from .perform import PerformManager, async_remove_perform_history
 from .play_order_issue import async_remove_play_order_issue
 from .services import register_services, unregister_services
 from .settings_sync import async_remove_settings
+from .show_mode_issue import async_remove_show_mode_issue
 from .websocket_api import async_end_file_subscriptions, async_setup_websocket_api
 
 _LOGGER = logging.getLogger(__name__)
@@ -292,3 +293,4 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     await async_remove_perform_history(hass, entry.entry_id)
     await async_remove_settings(hass, entry.entry_id)
     async_remove_play_order_issue(hass, entry.entry_id)
+    async_remove_show_mode_issue(hass, entry.entry_id)

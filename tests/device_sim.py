@@ -64,6 +64,8 @@ class DeviceFile:
     lights: list[Light] = field(default_factory=_lights)
     data: bytes = b""
     scene: LightScene = LightScene.CUSTOM
+    # One of the sounds the device came with, which a format keeps
+    default_sound: bool = False
 
 
 @dataclass
@@ -96,6 +98,8 @@ class FakeSkellyDevice:
         # Ultra presumably does
         self.knows_set_all_lights = True
         self.live_name = "Skelly(Live)"
+        # What a format sets the live name back to
+        self.default_live_name = "Skelly(Live)"
         self.pin_code = "1234"
         self.channels = [1, 1, 0, 0, 0, 0]
         self.show_mode = 0
@@ -126,6 +130,9 @@ class FakeSkellyDevice:
         # Chunks larger than this get lost (an MTU the link can't carry)
         self.max_chunk_payload: int | None = None
         self.unresponsive = False  # swallow queries (simulates a hung device)
+        # BBC8 result byte (0: done); None: no reply, and no format
+        self.format_result: int | None = 0
+        self.format_count = 0
         # Report a lost upload chunk at once (BBC1 + early BBC2)
         self.report_lost_chunks = False
         # Lose these upload chunks (index -> how many times), and report
@@ -457,6 +464,24 @@ class FakeSkellyDevice:
                 other.index -= 1
         self.order = [i - 1 if i > index else i for i in self.order]
         self._notify(b"\xbb\xc7\x00")
+
+    def _cmd_AAC8(self, p):  # format
+        if self.format_result is None:
+            return
+        if self.format_result == 0:
+            # Like the real device (PROTOCOL.md section 12): the default
+            # sounds stay, one settings record each; names reset; show mode
+            self.format_count += 1
+            self.files = [f for f in self.files if f.default_sound]
+            for index, f in enumerate(self.files, start=1):
+                f.index = index
+            self.order = [f.index for f in self.files]
+            self.leaked_records = 0
+            if self.d2_count is not None:
+                self.d2_count = len(self.files)
+            self.live_name = self.default_live_name
+            self.show_mode = 1
+        self._notify(b"\xbb\xc8" + bytes([self.format_result]))
 
     # File transfer
     def _cmd_AAC0(self, p):

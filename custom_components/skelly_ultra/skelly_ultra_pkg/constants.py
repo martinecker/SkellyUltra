@@ -90,7 +90,7 @@ CMD_CANCEL_SEND = "AAC4"  # 00 -> BBC4
 CMD_RESUME_SEND = "AAC5"  # payload unknown; the app never sends it
 CMD_PLAY_STOP_FILE = "AAC6"  # serial u16, 01 play / 00 stop -> BBC6
 CMD_DELETE_FILE = "AAC7"  # serial u16, cluster u32 -> BBC7
-CMD_FORMAT_DEVICE = "AAC8"  # 00 -> BBC8; erases every file
+CMD_FORMAT_DEVICE = "AAC8"  # 00 -> BBC8; erases the uploaded files, show mode on
 CMD_SET_FILE_ORDER = "AAC9"  # total, position (1-based), serial u16, name
 
 # Wi-Fi (no known product has it)

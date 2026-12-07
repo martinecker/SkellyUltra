@@ -17,6 +17,7 @@ from unittest.mock import patch
 import pytest
 from bleak.backends.device import BLEDevice
 from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
@@ -264,6 +265,15 @@ def entity_id(
 
 def coordinator(hass: HomeAssistant, entry: MockConfigEntry):
     return entry.runtime_data.coordinator
+
+
+async def open_options_form(hass: HomeAssistant, entry: MockConfigEntry) -> dict:
+    """Open the entry's options form (Configure, then Options); return the form."""
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.MENU
+    return await hass.config_entries.options.async_configure(
+        result["flow_id"], {"next_step_id": "options"}
+    )
 
 
 async def wait_for(hass: HomeAssistant, condition, timeout: float = 2.0) -> None:

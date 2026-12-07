@@ -7,7 +7,10 @@ same payload right away and again whenever it changes.
 skelly_ultra/devices/list returns the loaded Skellies, for a device picker.
 
 These commands only read. Changes go through the skelly_ultra.* actions,
-so automations and the UI share one path.
+so automations and the UI share one path. The exceptions are fixes and steps
+no automation should take: skelly_ultra/files/shorten_play_order, and the
+format of a device, which needs a code from skelly_ultra/device/format_code
+(see device_format.py) and an admin.
 """
 
 from __future__ import annotations
@@ -32,6 +35,12 @@ from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from .const import CONF_DEVICE_TYPE, DEVICE_TYPE_SKELLY, DOMAIN
 from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH, MAX_PLAY_ORDER_LENGTH
 from .data import SkellyNotFoundError, get_skelly_data, skelly_data, skelly_entries
+from .device_format import (
+    FORMAT_CODE_SECONDS,
+    async_format_device,
+    async_new_format_code,
+    async_use_format_code,
+)
 from .file_order import async_shorten_play_order
 from .helpers import (
     MAX_UI_EFFECT_SPEED,
@@ -90,6 +99,8 @@ async def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_subscribe_files)
     websocket_api.async_register_command(hass, ws_list_devices)
     websocket_api.async_register_command(hass, ws_shorten_play_order)
+    websocket_api.async_register_command(hass, ws_format_code)
+    websocket_api.async_register_command(hass, ws_format_device)
 
     if IMAGE_DIR.is_dir():
         hass.data[_IMAGE_VERSIONS_KEY] = await hass.async_add_executor_job(
@@ -560,6 +571,75 @@ async def ws_shorten_play_order(
         connection.send_error(msg["id"], "shorten_failed", str(err))
         return
     connection.send_result(msg["id"], {"file_order": order})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "skelly_ultra/device/format_code",
+        **_TARGET_SCHEMA,
+    }
+)
+@websocket_api.require_admin
+@callback
+def ws_format_code(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return a one-time code for skelly_ultra/device/format.
+
+    A UI asks for it once the person confirmed the format; it works for
+    expires_in seconds.
+    """
+    entry = _resolve_entry(hass, msg)
+    if entry is None:
+        _send_not_found(hass, connection, msg)
+        return
+    connection.send_result(
+        msg["id"],
+        {
+            "entry_id": entry.entry_id,
+            "code": async_new_format_code(hass, entry.entry_id),
+            "expires_in": FORMAT_CODE_SECONDS,
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "skelly_ultra/device/format",
+        vol.Required("entry_id"): str,
+        vol.Required("code"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_format_device(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Format a device with a code from skelly_ultra/device/format_code.
+
+    Answers once the device has formatted and its files were read again.
+    """
+    entry = _resolve_entry(hass, msg)
+    if entry is None:
+        _send_not_found(hass, connection, msg)
+        return
+    if not async_use_format_code(hass, entry.entry_id, msg["code"]):
+        connection.send_error(
+            msg["id"],
+            "invalid_code",
+            "The format code is wrong or has expired. Confirm the format again.",
+        )
+        return
+    try:
+        await async_format_device(hass, entry.entry_id)
+    except HomeAssistantError as err:
+        connection.send_error(msg["id"], "format_failed", str(err))
+        return
+    connection.send_result(msg["id"], {})
 
 
 @websocket_api.websocket_command(

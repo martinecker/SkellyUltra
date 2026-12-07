@@ -57,6 +57,28 @@ export const shortenPlayOrder = (hass: HomeAssistant, target: SkellyTarget) =>
 		...target,
 	});
 
+// Formatting a Skelly takes two steps, so that only a person who confirmed
+// it formats: a one-time code (admins only), then the format with that code.
+// The code works once, for expires_in seconds.
+export const requestFormatCode = (hass: HomeAssistant, target: SkellyTarget) =>
+	hass.callWS<{ entry_id: string; code: string; expires_in: number }>({
+		type: "skelly_ultra/device/format_code",
+		...target,
+	});
+
+// Formats the Skelly: its uploaded files go, and it turns show mode on.
+// Resolves once it has formatted and its files were read again.
+export const formatDevice = (
+	hass: HomeAssistant,
+	entryId: string,
+	code: string,
+) =>
+	hass.callWS<Record<string, never>>({
+		type: "skelly_ultra/device/format",
+		entry_id: entryId,
+		code,
+	});
+
 // Reads the file list from the device again. The subscription gets the new
 // list too; the returned payload is the same.
 export const refreshFiles = (hass: HomeAssistant, target: SkellyTarget) =>
