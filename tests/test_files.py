@@ -229,8 +229,9 @@ async def test_overwriting_a_file_keeps_its_settings(
     laugh = device.file("laugh.mp3")
     settings = (laugh.action, laugh.eye_icon, list(laugh.lights))
     await action(hass, "send_file", file_path=str(tone), target_filename="laugh.mp3")
-    assert laugh.data, "new audio stored"
-    assert (laugh.action, laugh.eye_icon, laugh.lights) == settings
+    new = device.file("laugh.mp3")
+    assert new.data != laugh.data, "new audio stored"
+    assert (new.action, new.eye_icon, new.lights) == settings
 
 
 @needs_ffmpeg
@@ -250,6 +251,185 @@ async def test_overwrite_restores_lights_in_one_f1_with_the_scene(
 
 
 @needs_ffmpeg
+@needs_ffmpeg
+async def test_overwrite_deletes_the_old_file_first(
+    hass, setup_integration, device, tone
+):
+    """An overwrite leaks a settings record on the device; a delete frees it."""
+    device.d2_count = 3  # counts like the device: +1 per upload, -1 per delete
+    await action(hass, "send_file", file_path=str(tone), target_filename="laugh.mp3")
+    assert device.settings_records() == 3
+    assert sorted(f.name for f in device.files) == [
+        "hello.mp3",
+        "laugh.mp3",
+        "scream.mp3",
+    ]
+    deletes = [w for w in device.writes if w[:2] == b"\xaa\xc7"]
+    assert len(deletes) == 1
+
+
+@needs_ffmpeg
+async def test_replaced_file_keeps_its_place_in_the_play_order(
+    hass, setup_integration, device, tone
+):
+    await action(
+        hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3", "hello.mp3"]
+    )
+    await action(hass, "send_file", file_path=str(tone), target_filename="laugh.mp3")
+    assert device.file_names_in_order() == ["scream.mp3", "laugh.mp3", "hello.mp3"]
+    entry = setup_integration
+    coordinator = entry.runtime_data.coordinator
+    assert coordinator.data["file_order"] == device.order
+    assert [f.name for f in coordinator.file_list] == [
+        f.name for f in sorted(device.files, key=lambda f: f.index)
+    ]
+
+
+@needs_ffmpeg
+async def test_new_file_is_refused_at_thirty_settings_records(
+    hass, setup_integration, device, tone
+):
+    device.d2_count = 30
+    with pytest.raises(HomeAssistantError, match="30 or more"):
+        await action(hass, "send_file", file_path=str(tone), target_filename="n.mp3")
+    assert not any(w[:2] == b"\xaa\xc0" for w in device.writes)
+    device.d2_count = 29
+    await action(hass, "send_file", file_path=str(tone), target_filename="n.mp3")
+    assert device.file("n.mp3").data
+
+
+@needs_ffmpeg
+@pytest.mark.parametrize(("records", "allowed"), [(30, True), (31, False)])
+async def test_replace_frees_a_record_first(
+    hass, setup_integration, device, tone, records, allowed
+):
+    """A replace deletes before it uploads, so it may go ahead at 30."""
+    device.d2_count = records
+    laugh = device.file("laugh.mp3")
+    if allowed:
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+        assert device.file("laugh.mp3") is not laugh
+        assert device.settings_records() == records
+        return
+    with pytest.raises(HomeAssistantError, match="30 or more"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    # Refused before the delete
+    assert device.file("laugh.mp3") is laugh
+    assert not any(w[:2] == b"\xaa\xc7" for w in device.writes)
+
+
+@needs_ffmpeg
+async def test_replace_is_refused_while_playing(hass, setup_integration, device, tone):
+    from .conftest import coordinator
+
+    laugh = device.file("laugh.mp3")
+    coordinator(hass, setup_integration).mark_playback_active(30)
+    with pytest.raises(HomeAssistantError, match="can't be replaced now"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    coordinator(hass, setup_integration).mark_playback_inactive()
+    assert device.file("laugh.mp3") is laugh
+
+
+@needs_ffmpeg
+async def test_replace_stops_if_the_delete_fails(
+    hass, setup_integration, device, tone, monkeypatch
+):
+    entry = setup_integration
+    client = entry.runtime_data.adapter.client
+
+    async def refuse(*args, **kwargs):
+        return False
+
+    monkeypatch.setattr(client, "delete_file_with_confirmation", refuse)
+    laugh = device.file("laugh.mp3")
+    with pytest.raises(HomeAssistantError, match="didn't delete the old laugh.mp3"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    assert device.file("laugh.mp3") is laugh
+    assert not any(w[:2] == b"\xaa\xc0" for w in device.writes)
+
+
+@needs_ffmpeg
+async def test_failed_upload_after_the_delete_puts_the_order_right(
+    hass, setup_integration, device, tone, monkeypatch
+):
+    """The old file is gone: say so, and fix the order and list the delete
+    left (the device keeps the deleted file's order entry)."""
+    await action(
+        hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3", "hello.mp3"]
+    )
+    monkeypatch.setattr(device, "_cmd_AAC3", lambda p: device._notify(b"\xbb\xc3\x01"))
+    with pytest.raises(HomeAssistantError, match="old file was deleted"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    assert "laugh.mp3" not in [f.name for f in device.files]
+    assert device.file_names_in_order() == ["scream.mp3", "hello.mp3"]
+    coordinator = setup_integration.runtime_data.coordinator
+    assert coordinator.data["file_order"] == device.order
+    assert sorted(f.name for f in coordinator.file_list) == [
+        "hello.mp3",
+        "scream.mp3",
+    ]
+
+
+@needs_ffmpeg
+async def test_timed_out_delete_that_went_through_puts_the_order_right(
+    hass, setup_integration, device, tone, monkeypatch
+):
+    await action(
+        hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3", "hello.mp3"]
+    )
+    client = setup_integration.runtime_data.adapter.client
+    delete = client.delete_file_with_confirmation
+
+    async def delete_then_time_out(*args, **kwargs):
+        await delete(*args, **kwargs)
+        raise TimeoutError
+
+    monkeypatch.setattr(client, "delete_file_with_confirmation", delete_then_time_out)
+    with pytest.raises(HomeAssistantError, match="may have been deleted"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    assert not any(w[:2] == b"\xaa\xc0" for w in device.writes)
+    assert device.file_names_in_order() == ["scream.mp3", "hello.mp3"]
+
+
+@needs_ffmpeg
+async def test_replace_that_landed_despite_a_failed_end_is_restored(
+    hass, setup_integration, device, tone, monkeypatch
+):
+    """The device stored the file but reported the end as failed."""
+    await action(
+        hass, "set_file_order", filenames=["scream.mp3", "laugh.mp3", "hello.mp3"]
+    )
+    await action(hass, "edit_file", filename="laugh.mp3", eye_icon=9)
+    store = device._cmd_AAC3
+    notify = device._notify
+
+    def store_but_fail(p):
+        monkeypatch.setattr(device, "_notify", lambda data: None)
+        store(p)
+        monkeypatch.setattr(device, "_notify", notify)
+        notify(b"\xbb\xc3\x01")
+
+    monkeypatch.setattr(device, "_cmd_AAC3", store_but_fail)
+    with pytest.raises(HomeAssistantError, match="new one is on the device"):
+        await action(
+            hass, "send_file", file_path=str(tone), target_filename="laugh.mp3"
+        )
+    assert device.file("laugh.mp3").eye_icon == 9
+    assert device.file_names_in_order() == ["scream.mp3", "laugh.mp3", "hello.mp3"]
+
+
 async def test_overwrite_is_refused_without_free_space(
     hass, setup_integration, device, tone
 ):
@@ -377,9 +557,7 @@ async def test_delete_of_a_disabled_file_writes_no_order(
     assert writes == [], "the device's order was already right"
 
 
-async def test_delete_of_the_only_enabled_file(
-    hass, setup_integration, device, caplog
-):
+async def test_delete_of_the_only_enabled_file(hass, setup_integration, device, caplog):
     """The order can't be set to nothing, so it is left as the device has it."""
     await action(hass, "set_file_order", filenames=["laugh.mp3"])
     await action(hass, "delete_file", filename="laugh.mp3")

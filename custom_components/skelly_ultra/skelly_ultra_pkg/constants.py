@@ -37,6 +37,13 @@ MAX_FILENAME_LENGTH = 33
 # at 10 too. See PROTOCOL.md, section 11.
 MAX_PLAY_ORDER_LENGTH = 10
 
+# The device keeps one settings record (movement, eye, lights) per file, and
+# reports how many it holds in BBD2 byte 6. Past about 30 it misbehaves (new
+# files get no record of their own, settings don't stick), so the Android app
+# refuses uploads at 30. An overwrite doesn't free the old record; only a delete
+# or a format does. See PROTOCOL.md, section 12.
+MAX_SETTINGS_RECORDS = 30
+
 # ============================================================================
 # COMMAND TAGS (sent TO device)
 # Frames: AA <tag> <payload, padded to 8 bytes> <crc8>. Payload layouts and

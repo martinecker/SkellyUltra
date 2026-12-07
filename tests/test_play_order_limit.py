@@ -120,7 +120,7 @@ async def test_upload_with_ten_enabled_puts_new_first_and_drops_the_last(
     setup_integration,
     tone,  # noqa: F811
 ):
-    device.d2_count = 84  # says nothing about the files
+    device.d2_count = 25  # says nothing about the files
     _add_files(device, 7)
     names = [f.name for f in device.files]
     await action(hass, "set_file_order", filenames=names)
@@ -153,7 +153,7 @@ async def test_overwrite_unknown_to_ha_with_ten_enabled_leaves_the_order(
 ):
     """The order is unchanged after a new upload at 10 too; the device's
     file list, read before the upload, decides."""
-    device.d2_count = 84  # says nothing about the files
+    device.d2_count = 25  # says nothing about the files
     _add_files(device, 7)
     names = [f.name for f in device.files]
     await action(hass, "set_file_order", filenames=names)

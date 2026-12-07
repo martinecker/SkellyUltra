@@ -12,6 +12,7 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 from . import parser
+from .constants import MAX_SETTINGS_RECORDS
 
 if TYPE_CHECKING:
     from .client import SkellyClient
@@ -234,11 +235,17 @@ class FileTransferManager:
         """
         return -(-size // 1000)
 
-    async def _check_free_space(self, client: SkellyClient, size: int) -> None:
+    async def check_free_space(
+        self, client: SkellyClient, size: int, *, replacing: bool = False
+    ) -> None:
         """Refuse the upload if the device has no room for it, like the app.
 
-        Runs for overwrites too. If the device doesn't report its free space,
-        the upload goes ahead.
+        Room means free space for the file and a free settings record (fewer
+        than MAX_SETTINGS_RECORDS). With replacing, a file the caller deletes
+        before the upload frees a record; its space isn't counted, since the
+        device doesn't report a file's size. send_file checks on its own; call
+        this before deleting a file to replace it. If the device doesn't
+        report its free space, the upload goes ahead.
         """
         try:
             capacity = await client.get_capacity(timeout=self.TIMEOUT_CAPACITY)
@@ -246,10 +253,21 @@ class FileTransferManager:
             logger.warning("Couldn't read the free space, uploading anyway: %r", err)
             return
         needed = self.needed_kb(size)
+        records = capacity.file_count
         logger.debug(
-            "Free space: %d KB, the file needs %d KB", capacity.capacity_kb, needed
+            "Free space: %d KB, the file needs %d KB; %d settings records",
+            capacity.capacity_kb,
+            needed,
+            records,
         )
-        # Same test as the app: the file must need less than what's free
+        # Same tests as the app: fewer than 30 records, and the file must
+        # need less than what's free
+        if records - (1 if replacing else 0) >= MAX_SETTINGS_RECORDS:
+            raise InsufficientSpaceError(
+                f"The device holds {records} file settings records and takes no "
+                f"new file at {MAX_SETTINGS_RECORDS} or more. "
+                "Delete files, or format the device, to make room."
+            )
         if needed >= capacity.capacity_kb:
             raise InsufficientSpaceError(
                 f"Not enough space on the device: the file needs {needed} KB, "
@@ -308,7 +326,7 @@ class FileTransferManager:
             self._chunk_delay_ms = self.get_chunk_delay_ms(override_chunk_delay_ms)
 
             try:
-                await self._check_free_space(client, len(file_data))
+                await self.check_free_space(client, len(file_data))
                 await self._do_transfer(
                     client,
                     file_data,

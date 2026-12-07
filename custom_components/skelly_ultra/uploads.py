@@ -38,6 +38,7 @@ from homeassistant.util import raise_if_invalid_path, slugify
 from .const import DOMAIN
 from .data import get_skelly_data, skelly_data
 from .file_order import (
+    async_put_order_right_after_delete,
     async_restore_live_settings_if_needed,
     async_write_file_order,
 )
@@ -47,6 +48,7 @@ from .file_settings import (
     file_lighting_state,
 )
 from .helpers import get_device_profile
+from .skelly_ultra_pkg import parser
 from .skelly_ultra_pkg.audio_processor import AudioProcessor
 from .skelly_ultra_pkg.constants import MAX_FILENAME_LENGTH, MAX_PLAY_ORDER_LENGTH
 from .skelly_ultra_pkg.file_transfer import (
@@ -356,9 +358,11 @@ async def async_upload_audio(
     Normalizes and validates `target_filename`, converts `local_file` to the
     device's 44.1 kHz mono MP3 format (honoring the bitrate override), and
     transfers it while updating the transfer progress sensor. If a file with
-    the same name already exists on the device, its movement/eye/light
-    settings are restored after the overwrite. Refreshes the file list on
-    success.
+    the same name already exists on the device, it is replaced: deleted
+    first, since an overwrite leaks the device's settings record for the file
+    (see _async_delete_for_replace), and its movement/eye/light settings and
+    place in the play order are restored after the upload. Refreshes the file
+    list on success.
 
     `local_file` itself is never deleted; temp files created during
     conversion are. Returns the filename stored on the device.
@@ -378,6 +382,10 @@ async def async_upload_audio(
 
     temp_files: list[Path] = []
     file_list_refreshed = False
+    # Set once the file this upload replaces has been deleted
+    deleted_old_file = False
+    # Set if a failed upload still left the new file on the device
+    new_file_landed = False
 
     # Define progress callback for sensor updates
     def progress_callback(sent_chunks: int, total_chunks: int) -> None:
@@ -389,9 +397,8 @@ async def async_upload_audio(
         # Get coordinator early to check for bitrate override
         coordinator = skelly_data(hass, entry_id).coordinator
 
-        # If this upload overwrites an existing file, the device resets that
-        # file's movement/eye/light settings to default. Capture them now so
-        # they can be restored right after the new upload lands.
+        # The cached list says whether this upload replaces a file; the
+        # device's list, read below, decides
         existing_file = next(
             (f for f in coordinator.file_list if f.name == target_filename), None
         )
@@ -457,64 +464,112 @@ async def async_upload_audio(
             # it can be put right afterwards. The cached file list may not
             # know the file, so the device's list decides whether it's new.
             previous_order: list[int] | None = None
-            if existing_file is None and coordinator.playback_active:
+            previous_list: list[parser.FileInfoEvent] = []
+            replaced: parser.FileInfoEvent | None = None
+            if coordinator.playback_active:
+                if existing_file is not None:
+                    # The old file is deleted first, which needs the list
+                    raise HomeAssistantError(
+                        f"The device is playing a file, so {target_filename} "
+                        "can't be replaced now. Try again once playback has "
+                        "stopped."
+                    )
                 # Querying the device mid-playback can stop the file
                 _LOGGER.warning(
-                    "A file is playing, so the play order won't be checked "
-                    "after uploading %s",
+                    "A file is playing, so the file list and play order won't "
+                    "be checked for uploading %s; if the device has a file of "
+                    "this name, it's uploaded over, with its settings reset",
                     target_filename,
                 )
-            elif existing_file is None:
+            else:
                 try:
                     file_list = await async_load_file_list_for_change(
                         adapter, coordinator
                     )
-                    existing_file = next(
-                        (f for f in file_list if f.name == target_filename), None
-                    )
-                    if existing_file is None:
-                        previous_order = await coordinator.async_refresh_file_order()
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:
+                    if existing_file is not None:
+                        raise HomeAssistantError(
+                            "Couldn't read the device's file list to replace "
+                            f"{target_filename}: {err}"
+                        ) from err
                     _LOGGER.warning(
-                        "Couldn't read the file list and play order before "
-                        "uploading %s, so the play order can't be put right "
-                        "afterwards: %r",
+                        "Couldn't read the file list before uploading %s, so "
+                        "the play order can't be put right afterwards, and a "
+                        "file of this name would be uploaded over, with its "
+                        "settings reset: %r",
                         target_filename,
                         err,
                     )
+                else:
+                    previous_list = list(file_list)
+                    replaced = next(
+                        (f for f in file_list if f.name == target_filename), None
+                    )
+                    if replaced is not None:
+                        # Read with the file list
+                        previous_order = (
+                            coordinator.data.get("file_order")
+                            if coordinator.data
+                            else None
+                        )
+                    else:
+                        try:
+                            previous_order = (
+                                await coordinator.async_refresh_file_order()
+                            )
+                        except Exception as err:  # noqa: BLE001
+                            _LOGGER.warning(
+                                "Couldn't read the play order before uploading "
+                                "%s, so it can't be put right afterwards: %r",
+                                target_filename,
+                                err,
+                            )
 
-            await transfer_manager.send_file(
-                adapter.client,
-                file_data,
-                target_filename,
-                progress_callback,
-                override_chunk_size,
-                override_chunk_delay,
-            )
-
-            # If this was an overwrite, restore the previous movement/eye/light
-            # settings right away, using the pre-upload cluster - the device
-            # resets them to default on upload, and delaying this (e.g. until
-            # after a file-list refresh) risks the writes getting dropped.
-            if existing_file and profile:
+            lighting = None
+            if replaced is not None:
+                if profile:
+                    lighting = file_lighting_state(coordinator, profile, replaced)
+                # Refuse before the old file is gone
+                await transfer_manager.check_free_space(
+                    adapter.client, len(file_data), replacing=True
+                )
                 try:
-                    await async_restore_file_settings(
-                        adapter.client,
+                    await _async_delete_for_replace(adapter, replaced)
+                except HomeAssistantError:
+                    # A timed-out delete may have gone through
+                    await _async_tidy_after_failed_replace(
+                        adapter,
+                        coordinator,
                         profile,
-                        existing_file.cluster,
-                        target_filename,
-                        existing_file,
-                        file_lighting_state(coordinator, profile, existing_file),
+                        replaced,
+                        lighting,
+                        previous_list,
+                        previous_order,
                     )
-                    _LOGGER.info(
-                        "Restored previous settings for overwritten file %s",
-                        target_filename,
+                    raise
+                deleted_old_file = True
+
+            try:
+                await transfer_manager.send_file(
+                    adapter.client,
+                    file_data,
+                    target_filename,
+                    progress_callback,
+                    override_chunk_size,
+                    override_chunk_delay,
+                )
+            except Exception:
+                if replaced is not None:
+                    new_file_landed = await _async_tidy_after_failed_replace(
+                        adapter,
+                        coordinator,
+                        profile,
+                        replaced,
+                        lighting,
+                        previous_list,
+                        previous_order,
                     )
-                except Exception:
-                    _LOGGER.exception(
-                        "Failed to restore settings after overwriting %s",
-                        target_filename,
-                    )
+                raise
 
             _LOGGER.info(
                 "Successfully sent file %s to entry %s",
@@ -530,7 +585,17 @@ async def async_upload_audio(
             if transfer_sensor:
                 transfer_sensor.set_complete()
 
-            if previous_order is not None:
+            if replaced is not None:
+                await _async_restore_replaced_file(
+                    adapter,
+                    coordinator,
+                    profile,
+                    replaced,
+                    lighting,
+                    previous_list,
+                    previous_order,
+                )
+            elif previous_order is not None:
                 # Reads the file list, so the refresh below isn't needed
                 file_list_refreshed = await _async_put_new_file_first(
                     adapter,
@@ -543,14 +608,32 @@ async def async_upload_audio(
         _LOGGER.warning("File transfer was cancelled: %s", target_filename)
         if transfer_sensor:
             transfer_sensor.set_cancelled()
-        raise HomeAssistantError("File transfer was cancelled") from None
+        raise HomeAssistantError(
+            _with_old_file_note(
+                "File transfer was cancelled", deleted_old_file, new_file_landed
+            )
+        ) from None
     except FileTransferError as exc:
         _LOGGER.error("File transfer failed: %s", exc)
         if transfer_sensor:
             transfer_sensor.set_error(str(exc))
-        raise HomeAssistantError(f"File transfer failed: {exc}") from exc
+        raise HomeAssistantError(
+            _with_old_file_note(
+                f"File transfer failed: {exc}", deleted_old_file, new_file_landed
+            )
+        ) from exc
+    except HomeAssistantError as exc:
+        # Refused before or around the transfer (playing, delete failed)
+        _LOGGER.error("Upload of %s failed: %s", target_filename, exc)
+        # Not over another upload's progress (see transfer_failed)
+        if transfer_sensor and transfers.get(entry_id) in (None, transfer_manager):
+            transfer_sensor.set_error(str(exc))
+        raise
     except Exception as exc:
-        raise transfer_failed(hass, entry_id, exc, transfer_manager) from exc
+        error = transfer_failed(hass, entry_id, exc, transfer_manager)
+        raise HomeAssistantError(
+            _with_old_file_note(str(error), deleted_old_file, new_file_landed)
+        ) from exc
     finally:
         remove_temp_files(temp_files)
 
@@ -563,6 +646,182 @@ async def async_upload_audio(
         await coordinator.async_refresh_file_list()
 
     return target_filename
+
+
+def _with_old_file_note(message: str, deleted: bool, landed: bool = False) -> str:
+    """Add a note to an error message if the replaced file was deleted."""
+    if not deleted:
+        return message
+    if landed:
+        return (
+            f"{message.rstrip('.')}. The old file was deleted before the upload, "
+            "but the new one is on the device, with the old one's settings."
+        )
+    return f"{message.rstrip('.')}. The old file was deleted before the upload."
+
+
+async def _async_delete_for_replace(
+    adapter: Any, old_file: parser.FileInfoEvent
+) -> None:
+    """Delete a file that an upload under its name is about to replace.
+
+    The device does take an upload under an existing name, but keeps the old
+    file's settings record (movement, eye, lights) as well as the new one's,
+    until the next format. It holds only about 30 records and misbehaves past
+    that (see MAX_SETTINGS_RECORDS), so the old file is deleted first, which
+    frees its record. The caller must hold coordinator.action_lock.
+    """
+    _LOGGER.info(
+        "Deleting %s (index=%d, cluster=%d) to replace it",
+        old_file.name,
+        old_file.file_index,
+        old_file.cluster,
+    )
+    try:
+        success = await adapter.client.delete_file_with_confirmation(
+            old_file.file_index, old_file.cluster, timeout=10.0
+        )
+    except TimeoutError:
+        raise HomeAssistantError(
+            f"Timeout waiting for the device to delete the old {old_file.name}, "
+            "so it wasn't replaced. It may have been deleted anyway."
+        ) from None
+    if not success:
+        raise HomeAssistantError(
+            f"The device didn't delete the old {old_file.name}, so it wasn't replaced"
+        )
+
+
+async def _async_tidy_after_failed_replace(
+    adapter: Any,
+    coordinator: Any,
+    profile: dict | None,
+    replaced: parser.FileInfoEvent,
+    lighting: Any,
+    previous_list: list[parser.FileInfoEvent],
+    previous_order: list[int] | None,
+) -> bool:
+    """Read the file list after a replace failed, and fix the play order.
+
+    If the old file was deleted (a failed upload, or a delete that timed out
+    but went through), the device has renumbered the files above it and kept
+    its play order entry, which then points at another file. The list is
+    read again either way, so no stale indices stay cached. If the new file
+    landed anyway (the upload failed at its end), it gets the old file's
+    settings and place, as after a replace that worked. The caller must
+    hold coordinator.action_lock. Errors are logged, not raised. Returns
+    True if the new file landed.
+    """
+    try:
+        file_list = await async_load_file_list_for_change(adapter, coordinator)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning(
+            "Couldn't read the file list after the failed replace of %s, so "
+            "the play order was left as the device set it: %r",
+            replaced.name,
+            err,
+        )
+        return False
+    still_there = any(
+        f.name == replaced.name and f.cluster == replaced.cluster for f in file_list
+    )
+    if still_there:
+        return False
+    # Files of this name the device had before (names needn't be unique)
+    old_clusters = {f.cluster for f in previous_list if f.name == replaced.name}
+    if any(
+        f.name == replaced.name and f.cluster not in old_clusters for f in file_list
+    ):
+        # The upload landed although it failed at the end (no confirmation):
+        # give the new file the old one's settings and place
+        await _async_restore_replaced_file(
+            adapter,
+            coordinator,
+            profile,
+            replaced,
+            lighting,
+            previous_list,
+            previous_order,
+        )
+        return True
+    if previous_order is not None:
+        await async_put_order_right_after_delete(
+            adapter,
+            coordinator,
+            replaced,
+            previous_list,
+            previous_order,
+            file_list=file_list,
+        )
+    return False
+
+
+async def _async_restore_replaced_file(
+    adapter: Any,
+    coordinator: Any,
+    profile: dict | None,
+    replaced: parser.FileInfoEvent,
+    lighting: Any,
+    previous_list: list[parser.FileInfoEvent],
+    previous_order: list[int] | None,
+) -> None:
+    """Give a file uploaded to replace a deleted one its settings and place.
+
+    `replaced` is the deleted file, with its settings, and `lighting` its
+    file_lighting_state. The new file's cluster comes from the device's file
+    list, read here. Then the play order is put right after the delete, with
+    the new file in the old one's place (see
+    async_put_order_right_after_delete). The caller must hold
+    coordinator.action_lock. Errors are logged, not raised, since the upload
+    itself succeeded.
+    """
+    name = replaced.name
+    try:
+        file_list = await async_load_file_list_for_change(adapter, coordinator)
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.warning(
+            "Couldn't read the file list after replacing %s, so its settings "
+            "and play order place weren't restored: %r",
+            name,
+            err,
+        )
+        return
+    # The upload gave it the top index
+    new_file = max(
+        (f for f in file_list if f.name == name),
+        key=lambda f: f.file_index,
+        default=None,
+    )
+    if new_file is None:
+        _LOGGER.warning(
+            "%s isn't in the device's file list after the upload, so its "
+            "settings and play order place weren't restored",
+            name,
+        )
+        return
+    if profile:
+        try:
+            await async_restore_file_settings(
+                adapter.client,
+                profile,
+                new_file.cluster,
+                name,
+                replaced,
+                lighting,
+            )
+            _LOGGER.info("Restored the settings of replaced file %s", name)
+        except Exception:
+            _LOGGER.exception("Failed to restore the settings of %s", name)
+    if previous_order is not None:
+        await async_put_order_right_after_delete(
+            adapter,
+            coordinator,
+            replaced,
+            previous_list,
+            previous_order,
+            replacement=name,
+            file_list=file_list,
+        )
 
 
 async def _async_put_new_file_first(

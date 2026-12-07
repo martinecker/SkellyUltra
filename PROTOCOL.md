@@ -127,7 +127,7 @@ Each file on the device has three numbers:
 |---|---|---|
 | **Serial** ("file index") | u16, 1-based | The file's number. Play order (C9, BBD1), playback (C6, BBC6) and delete (C7) use it. Default sounds have the low serials. |
 | **Cluster** | u32 | Where the file starts in the device's flash. Per-file setting commands (F2–F6, F9, CA) address a file by its cluster plus its name, F1 and CD by the cluster alone, and delete (C7) by serial plus cluster. **Cluster 0 with an empty name means the live settings**: what the device shows when no file plays. |
-| **Position** ("db pos") | u8 | A position byte in BBD0. Not the play order, which is BBD1; its meaning is *unknown*. |
+| **Position** ("db pos") | u8 | The index of the file's settings record (movement, eye, lights), as far as tests show ([§12](#12-playback-delete-and-format)). Not the play order, which is BBD1. The app sorts its file list by it. |
 
 ## 5. Devices, firmware and capabilities
 
@@ -298,14 +298,14 @@ The tail is told apart by where the `5C 55` name marker sits:
 | 25 | 0 |
 | 26 | CRC |
 
-The reply is always 27 bytes. With more than 11 entries only the first 11 serials fit, and the count byte still holds the real length. Read `min(count, 11)` serials and never the CRC: on Santa (Ultra v68) with 14 entries the CRC byte happened to equal a real serial, and a parser reading `count` entries added it as file 4.
+The reply is always 27 bytes. With more than 11 entries only the first 11 serials fit, and the count byte still holds the real length. Read `min(count, 11)` serials and never the CRC: a parser that reads `count` entries takes the CRC byte for a serial.
 
 ### BBD2 capacity
 
 | Offset | Field |
 |---|---|
 | 2–5 | Free space in KB. The app calls it KB and compares it with `ceil(bytes / 1000)`; whether the device counts 1000 or 1024 bytes is *unverified*. |
-| 6 | "Written file count" in the app. **Not** the number of files: an Ultra v68 with 6 files reported 84, another with 5 reported 11, and a new upload didn't change it. Meaning *unknown* as of yet. |
+| 6 | "Files with actions written" in the app: the number of settings records the device holds, which is **not** always the number of files ([§12](#12-playback-delete-and-format)). |
 | 7 | "Action mode" in this integration (0 = transfer mode); meaning *unverified* |
 
 ### Upload replies
@@ -400,8 +400,8 @@ The upload as the app does it (`RecordActivity`, its only upload path):
 1. **Checks.**
    - Fewer than **30 files** on the device (BBD0 total); the app's own limit.
    - No file with the same name already. The app never overwrites a file.
-   - Sends D2 and refuses if `ceil(bytes / 1000) >= free KB` or D2's byte 6 is 30 or more. (In the decompiled app. An app upload to a device reporting 84 there still worked on 2026-12-06, so the app in use may not have this check.)
-   - Both 30-file checks show the generic "Low Memory" dialog. The protocol has no 30 limit: BBD0 counts files in a u16 and serials are u16.
+   - Sends D2 and refuses if `ceil(bytes / 1000) >= free KB` or D2's byte 6 (settings records) is 30 or more.
+   - Both 30 checks show the generic "Low Memory" dialog. BBD0 counts files in a u16 and serials are u16, but the settings records look limited to about 30 ([§12](#12-playback-delete-and-format)).
 2. **C0** 500 ms later: size, chunk count, *bare* name with `.mp3`. On BBC0 with failed ≠ 0, the app retries C0 up to twice.
 3. **C1 chunks**, starting at index 0 whatever BBC0's `written` says.
    - **Size:** each chunk carries **MTU − 8** data bytes, so a C1 frame is MTU − 3 bytes, the most one write may hold. The last chunk is shorter.
@@ -428,8 +428,8 @@ The upload as the app does it (`RecordActivity`, its only upload path):
 - Repeats of a loss report within 1 s count once towards the 10 losses (the app counts each one).
 - When the device keeps losing chunks (more than 10 losses, or 3 failed BBC2s), it starts the transfer over with chunks half the size, up to 3 attempts, instead of failing at once. The web controller does the same.
 - It writes the play order after an upload ([§11](#11-play-order)).
-- It overwrites existing files, restoring their settings after the upload ([§16](#16-device-quirks)).
-- It checks the free space with D2 like the app, before overwrites too, but doesn't enforce the 30-file limit.
+- It replaces an existing file instead of refusing: it deletes the old file (C7), uploads the new one, then restores the old file's settings and place in the play order. It doesn't upload over the old file, since that leaks a settings record ([§12](#12-playback-delete-and-format), [§16](#16-device-quirks)). Only when it can't read the device's file list first (or, in the integration, while a file plays) and its cached list doesn't have the name does an upload still go over an existing file.
+- It checks D2 like the app: the free space, and fewer than 30 settings records (byte 6). A replace may go ahead with 30 records, since the delete frees one. It checks before deleting, but can't count the old file's space, which the device doesn't report. The web controller does both the same way.
 
 ## 11. Play order
 
@@ -440,7 +440,7 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - To write an order, send one C9 per enabled file. The app does this in a tight loop when the user reorders, or one every 100 ms after a delete, then reads D1 back.
 - An **empty order** is a single C9 with total 0, position 0, serial 0 and the name `"0"`.
 
-**At most 10 entries.** The device stores the play order in flash just before its live settings. Position 11 and up is written over them (tested on Ultra v68, 2026-12-06; 11 corrupts, 10 is safe):
+**At most 10 entries.** The device stores the play order in flash just before its live settings. Position 11 and up is written over them; 10 entries are safe:
 - After the next power-up the eyes go black after about 2 s, the lights and movement stay off, and the MODE LED and button are dead. BLE, audio and the file list keep working.
 - BBE1 then reports nonsense (light modes and color cycle such as `0x33`, an unknown eye icon), and per-channel light writes don't recover a bad mode byte.
 - **Repair:** write an order of 10 or fewer, then send all live settings again: every light channel with a valid mode and color cycle 0 or 1 (F1, or F2–F6 per channel), the eye icon (F9) and the movement. No power cycle is needed.
@@ -457,7 +457,19 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - **C6** plays or stops one file by serial. BBC6 reports playing (1/0) and the file's duration in seconds, and comes again when the file ends. **FC** pauses or resumes the device's own playback.
 - **Querying during playback:** while a file plays, a burst of queries (the capacity query in particular) can stop it. The integration holds off polling while a file plays.
 - **C7** deletes a file by serial and cluster. Afterwards the app writes the play order again without the deleted file.
-- **C8** formats the storage: every file goes, the default sounds included. The app lists it as a factory reset. Whether the default sounds come back is *unknown*, and they can't be downloaded from the device.
+- **C8** formats the storage: the app lists it as a factory reset. The files the device came with stay, the other files go, the settings records go back to one per remaining file (D2 byte 6), and the Classic BT and live names go back to their defaults.
+
+**Settings records.** The device keeps one record of movement, eye and light settings per file. D2's byte 6 counts them:
+
+| Step | Record count |
+|---|---|
+| Upload a new file | +1 |
+| Change its settings (CA, F1, F9 …) | unchanged; the record is updated in place |
+| Overwrite it (upload under the same name) | +1: the old record isn't freed |
+| Delete it | −1 |
+| Format | back to one per default sound |
+
+The BBD0 position byte is the index of the file's record: a new file gets the current record count as its position. So every overwrite leaks a record until the next format. The app never overwrites, and refuses uploads at 30 records. Past about 30 the device misbehaves: a new file can get no record of its own (its position byte equals another file's), its first settings change can move it to a new record with its lights and eye icon reset, and later light and eye changes may not stick. No command carries a record or position number: settings commands address a file by cluster and name only.
 
 ## 13. Jaw movement data (CD)
 
@@ -510,7 +522,7 @@ The app asks LAME for 16 kbps; LAME raises it to 32, the lowest bitrate MPEG-1 a
 | Quirk | What happens |
 |---|---|
 | **Long file names** | A name over 33 characters, `.mp3` included, uploads with every reply OK, but the file never shows up in D0. |
-| **Overwriting** | Uploading a file under an existing name replaces it. The device resets that file's movement, eye and light settings to defaults. |
+| **Overwriting** | Uploading a file under an existing name replaces it. The device resets that file's movement, eye and light settings to defaults, and leaks a settings record ([§12](#12-playback-delete-and-format)). |
 | **New file and the play order** | Uploading a new file garbles the play order ([§11](#11-play-order)). |
 | **Play order over 10** | Play order positions past 10 overwrite the live settings in flash ([§11](#11-play-order)). |
 | **Settings after power-up** | After a power-up the device may show a different look than it reports in BBE1, until the first light write. This integration's "HA controls settings" option sends the live settings on every connect for that reason. |

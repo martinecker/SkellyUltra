@@ -91,7 +91,7 @@ send_file:
         text:
     target_filename:
       name: Target filename
-      description: The filename to save as on the device (should end with .mp3). If a file of this name already exists on the device it will be overwritten!
+      description: The filename to save as on the device (should end with .mp3). If a file of this name already exists on the device, it is replaced, keeping its movement, eye and light settings and its place in the play order.
       required: true
       example: "announcement.mp3"
       selector:
@@ -127,7 +127,7 @@ send_file_from_tts:
           multiline: true
     target_filename:
       name: Target filename
-      description: The filename to save as on the device. The .mp3 extension is added automatically. If omitted, the name is built from the message. If a file of this name already exists on the device it will be overwritten!
+      description: The filename to save as on the device. The .mp3 extension is added automatically. If omitted, the name is built from the message. If a file of this name already exists on the device, it is replaced, keeping its movement, eye and light settings and its place in the play order.
       example: "welcome"
       selector:
         text:

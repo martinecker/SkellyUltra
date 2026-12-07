@@ -859,6 +859,8 @@ data:
 - Large files may take several minutes to upload over BLE
 - The service returns the filename and file index on the device (use `response_variable`), so a following `play_file` can play the new file right away; see the example under Send File from TTS below
 - `file_path` also accepts text-to-speech media source IDs, such as `media-source://tts/tts.piper?message={{ "Boo!" | urlencode }}&cache=false`, but the Send File from TTS service below is easier to use
+- A file that already exists on the device under the same name is replaced: it is deleted first, then the new file gets its eye, light and movement settings and its place in the play order. Uploading over a file would leave the old file's settings record behind on the device (it holds only about 30), so a replace isn't possible while the device plays a file
+- Like the phone app, the upload is refused when the device is short of space or already holds 30 file settings records. Deleting files frees records; formatting the device with the phone app resets them
 
 #### Send File from TTS Service
 
@@ -894,7 +896,7 @@ The service returns the filename and file index on the device, so an automation 
 - `file_index` is empty if the file list couldn't be refreshed after the upload (for example while the device is playing); guard the `play_file` step with a condition like `{{ upload.file_index is not none }}` if that can happen
 - Without `target_filename`, the name is built from the message (for example `happy_halloween.mp3`), shortened to fit the device's filename length limit
 - An explicit `target_filename` that is too long is rejected, the same as for Send File
-- Using a filename that already exists on the device replaces that file and keeps its eye, light and movement settings
+- Using a filename that already exists on the device replaces that file and keeps its eye, light and movement settings and its place in the play order
 
 #### Cancel File Transfer Service
 

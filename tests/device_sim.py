@@ -105,10 +105,12 @@ class FakeSkellyDevice:
         self.lights = _lights()
         # Set once a play order position past MAX_PLAY_ORDER_LENGTH arrives
         self.live_settings_corrupted = False
-        # BBD2 byte 6 ("written file count" in the app). Real devices report
-        # values unrelated to their file count (84 with 6 files); None: the
-        # number of files
+        # BBD2 byte 6: the settings records the device holds (one per file,
+        # plus one leaked per overwrite; see PROTOCOL.md section 12). None:
+        # the number of files plus leaked_records. Set, it counts like the
+        # device: +1 per upload (new or overwrite), -1 per delete.
         self.d2_count: int | None = None
+        self.leaked_records = 0
         self.files: list[DeviceFile] = []
         # Play order: device serials of the enabled files, in order
         self.order: list[int] = []
@@ -326,7 +328,7 @@ class FakeSkellyDevice:
         self._notify(
             b"\xbb\xd2"
             + self.capacity_kb.to_bytes(4, "big")
-            + bytes([len(self.files) if self.d2_count is None else self.d2_count, 1])
+            + bytes([self.settings_records(), 1])
         )
 
     def _cmd_AAFD(self, p):
@@ -429,6 +431,12 @@ class FakeSkellyDevice:
             self.order = [s for _, s in sorted(self._pending_order)]
             self._pending_order = []
 
+    def settings_records(self) -> int:
+        """Return the settings records BBD2 byte 6 reports."""
+        if self.d2_count is None:
+            return len(self.files) + self.leaked_records
+        return self.d2_count
+
     def _cmd_AAC7(self, p):  # delete
         index = int.from_bytes(p[0:2], "big")
         cluster = int.from_bytes(p[2:6], "big")
@@ -439,6 +447,8 @@ class FakeSkellyDevice:
             self._notify(b"\xbb\xc7\x01")
             return
         self.files.remove(f)
+        if self.d2_count is not None:
+            self.d2_count -= 1
         # Like the real device: the files above move down one index, and so
         # do their play order entries, but the deleted file's entry stays
         # ([8, 7, 1] with 7 deleted -> [7, 7, 1]).
@@ -491,8 +501,13 @@ class FakeSkellyDevice:
         # Chunks were sent padded by build_cmd's frame; keep the declared size.
         data = b"".join(up["chunks"][i] for i in sorted(up["chunks"]))[: up["size"]]
         existing = next((f for f in self.files if f.name == name), None)
+        if self.d2_count is not None:
+            self.d2_count += 1
         if existing:
-            # Overwriting keeps the file's slot but resets its settings.
+            # Overwriting keeps the file's index but resets its settings, and
+            # leaks its old settings record
+            if self.d2_count is None:
+                self.leaked_records += 1
             existing.data = data
             existing.action, existing.eye_icon, existing.lights = 0, 1, _lights()
             existing.scene = LightScene.CUSTOM

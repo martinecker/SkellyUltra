@@ -100,6 +100,9 @@ async def async_put_order_right_after_delete(
     deleted: parser.FileInfoEvent,
     previous_list: list[parser.FileInfoEvent],
     previous_order: list[int],
+    *,
+    replacement: str | None = None,
+    file_list: list[parser.FileInfoEvent] | None = None,
 ) -> bool:
     """Read the file list after a delete and put the play order right.
 
@@ -110,20 +113,26 @@ async def async_put_order_right_after_delete(
     list and order from before the delete. The other files keep their order
     and enabled state.
 
+    With replacement, the name of a file uploaded after the delete to replace
+    the deleted one, that file takes the deleted file's place in the order
+    (and stays out of it if the deleted file was disabled). file_list is the
+    device's list read after the delete (and upload), if the caller has it.
+
     The caller must hold coordinator.action_lock. Errors are logged, not
     raised, since the delete itself succeeded. Returns True if the file list
     was read from the device.
     """
-    try:
-        file_list = await async_load_file_list_for_change(adapter, coordinator)
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.warning(
-            "Couldn't read the file list after deleting %s, so the play order "
-            "was left as the device set it: %r",
-            deleted.name,
-            err,
-        )
-        return False
+    if file_list is None:
+        try:
+            file_list = await async_load_file_list_for_change(adapter, coordinator)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning(
+                "Couldn't read the file list after deleting %s, so the play "
+                "order was left as the device set it: %r",
+                deleted.name,
+                err,
+            )
+            return False
 
     try:
         old_names = {f.file_index: f.name for f in previous_list}
@@ -131,7 +140,27 @@ async def async_put_order_right_after_delete(
         by_index = {f.file_index: f for f in file_list}
         files: list[parser.FileInfoEvent] = []
         seen: set[int] = set()
+        replacing_file = None
+        if replacement is not None:
+            # The upload after the delete gave it the top index
+            replacing_file = max(
+                (f for f in file_list if f.name == replacement),
+                key=lambda f: f.file_index,
+                default=None,
+            )
+            if replacing_file is None:
+                _LOGGER.warning(
+                    "%s isn't in the device's file list after the upload, so the "
+                    "play order was left as the device set it",
+                    replacement,
+                )
+                return True
         for old_index in previous_order:
+            if old_index == deleted.file_index and replacing_file is not None:
+                if replacing_file.file_index not in seen:
+                    seen.add(replacing_file.file_index)
+                    files.append(replacing_file)
+                continue
             if old_index == deleted.file_index or old_index > top_index:
                 # The deleted file, or an entry that pointed at nothing
                 continue
