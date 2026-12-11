@@ -29,6 +29,7 @@ from .file_settings import (
 )
 from .data import SkellyNotFoundError, get_skelly_data, skelly_data
 from .helpers import resolve_skelly
+from .live_name_pin import async_set_live_name_and_pin
 from .perform import SERVICE_PERFORM, async_perform
 from .skelly_ultra_pkg.client import ConnectionLostError
 from .uploads import (
@@ -163,6 +164,24 @@ SERVICE_DELETE_FILE = vol.Schema(
         # Ensure at least one file identification method is provided
         cv.has_at_least_one_key("filename", "file_index"),
     )
+)
+
+SERVICE_SET_LIVE_NAME = vol.Schema(
+    {
+        vol.Optional("device_id"): cv.string,
+        vol.Optional("entity_id"): cv.entity_id,
+        # Checked in live_name_pin, so the error says what is wrong
+        vol.Required("name"): cv.string,
+    }
+)
+
+SERVICE_SET_PIN = vol.Schema(
+    {
+        vol.Optional("device_id"): cv.string,
+        vol.Optional("entity_id"): cv.entity_id,
+        # Checked in live_name_pin
+        vol.Required("pin"): cv.string,
+    }
 )
 
 
@@ -504,6 +523,31 @@ async def async_delete_file_service(hass: HomeAssistant, call: ServiceCall) -> N
         raise HomeAssistantError(f"Failed to delete file: {exc}") from exc
 
 
+async def async_set_live_name_service(
+    hass: HomeAssistant, call: ServiceCall
+) -> None:
+    """Set the name the device's live mode speaker shows (FB).
+
+    The name may come with or without the "(Live)" suffix. The PIN stays as
+    it is. See live_name_pin.
+    """
+    _adapter, entry_id = get_adapter_from_service_call(
+        hass, call, raise_on_error=True
+    )
+    await async_set_live_name_and_pin(hass, entry_id, name=call.data["name"])
+
+
+async def async_set_pin_service(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Set the 4-digit PIN the device's live mode speaker pairs with (FB).
+
+    The live name stays as it is. See live_name_pin.
+    """
+    _adapter, entry_id = get_adapter_from_service_call(
+        hass, call, raise_on_error=True
+    )
+    await async_set_live_name_and_pin(hass, entry_id, pin=call.data["pin"])
+
+
 async def async_perform_service(
     hass: HomeAssistant, call: ServiceCall
 ) -> ServiceResponse:
@@ -607,6 +651,18 @@ _SERVICES: tuple[tuple[str, Any, vol.Schema, SupportsResponse], ...] = (
         "delete_file",
         async_delete_file_service,
         SERVICE_DELETE_FILE,
+        SupportsResponse.NONE,
+    ),
+    (
+        "set_live_name",
+        async_set_live_name_service,
+        SERVICE_SET_LIVE_NAME,
+        SupportsResponse.NONE,
+    ),
+    (
+        "set_pin",
+        async_set_pin_service,
+        SERVICE_SET_PIN,
         SupportsResponse.NONE,
     ),
     (

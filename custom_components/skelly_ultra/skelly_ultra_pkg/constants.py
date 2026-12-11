@@ -44,6 +44,15 @@ MAX_PLAY_ORDER_LENGTH = 10
 # or a format does. See PROTOCOL.md, section 12.
 MAX_SETTINGS_RECORDS = 30
 
+# The classic Bluetooth (live mode) name and PIN, set with FB. The device
+# shows the name with LIVE_NAME_SUFFIX, which the phone app appends too. The
+# name limit is without the suffix (the web controller's; the device's own
+# limit is unknown). The Wi-Fi password is sent back as the device reported it,
+# or DEFAULT_WIFI_PASSWORD if it reported none (no known product uses Wi-Fi).
+LIVE_NAME_SUFFIX = "(Live)"
+MAX_LIVE_NAME_LENGTH = 22
+DEFAULT_WIFI_PASSWORD = "01234567"
+
 # ============================================================================
 # COMMAND TAGS (sent TO device)
 # Frames: AA <tag> <payload, padded to 8 bytes> <crc8>. Payload layouts and

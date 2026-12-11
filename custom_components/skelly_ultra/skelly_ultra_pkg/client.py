@@ -725,6 +725,15 @@ class SkellyClient:
     async def enable_classic_bt(self) -> None:
         await self.send_command(commands.enable_classic_bt())
 
+    async def set_pin_and_name(
+        self, pin: str, name: str, wifi_password: str | None = None
+    ) -> None:
+        """Set the classic Bluetooth (live mode) PIN and name (FB).
+
+        See commands.set_pin_and_name. The device sends no reply.
+        """
+        await self.send_command(commands.set_pin_and_name(pin, name, wifi_password))
+
     async def query_live_mode(self) -> None:
         await self.send_command(commands.query_live_mode())
 

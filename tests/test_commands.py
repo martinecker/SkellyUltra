@@ -72,3 +72,25 @@ def test_set_all_lights_fills_missing_channels_like_the_app(given, sent):
 def test_set_all_lights_refuses_bad_values(lights, kwargs):
     with pytest.raises(ValueError):
         commands.set_all_lights(lights, **kwargs)
+
+
+def test_set_pin_and_name():
+    """PIN, Wi-Fi password, name length, name with "(Live)", all ASCII."""
+    frame = commands.set_pin_and_name("0042", "Bones", "pass1234")
+    assert frame[:2] == b"\xaa\xfb"
+    assert commands.crc8(frame[:-1]) == frame[-1:].hex().upper()
+    assert frame[2:-1] == b"0042" + b"pass1234" + bytes([11]) + b"Bones(Live)"
+
+
+@pytest.mark.parametrize("password", [None, "", "short", "pass\x001234", "päss1234"])
+def test_set_pin_and_name_default_wifi_password(password):
+    frame = commands.set_pin_and_name("1234", "Bones(Live)", password)
+    assert frame[2:-1] == b"1234" + b"01234567" + bytes([11]) + b"Bones(Live)"
+
+
+@pytest.mark.parametrize(
+    ("pin", "name"), [("123", "Bones"), ("1234", ""), ("1234", "x" * 23)]
+)
+def test_set_pin_and_name_refuses(pin, name):
+    with pytest.raises(ValueError):
+        commands.set_pin_and_name(pin, name)

@@ -101,6 +101,12 @@ class FakeSkellyDevice:
         # What a format sets the live name back to
         self.default_live_name = "Skelly(Live)"
         self.pin_code = "1234"
+        self.wifi_password = "pass1234"
+        # FB (set PIN and name): False makes the device ignore it
+        self.takes_pin_and_name = True
+        # E0 queries after an FB that still report the old PIN and name
+        self.pin_and_name_lag = 0
+        self._pending_pin_and_name: tuple[str, str, str] | None = None
         self.channels = [1, 1, 0, 0, 0, 0]
         self.show_mode = 0
         self.capacity_kb = 4000
@@ -269,18 +275,39 @@ class FakeSkellyDevice:
 
     # Queries
     def _cmd_AAE0(self, p):  # device params
+        if self._pending_pin_and_name is not None:
+            if self._pin_and_name_queries > 0:
+                self._pin_and_name_queries -= 1
+            else:
+                self._take_pin_and_name()
         name = self.live_name.encode("ascii")
         frame = (
             b"\xbb\xe0"
             + bytes(self.channels)
             + self.pin_code.encode("ascii").ljust(4, b"\x00")
-            + b"pass1234"
+            + self.wifi_password.encode("ascii")
             + bytes([self.show_mode])
             + bytes(7)
             + bytes([len(name)])
             + name
         )
         self._notify(frame)
+
+    def _cmd_AAFB(self, p):  # set PIN and name; no reply
+        if not self.takes_pin_and_name:
+            return
+        self._pending_pin_and_name = (
+            p[0:4].decode("ascii"),
+            p[4:12].decode("ascii"),
+            p[13 : 13 + p[12]].decode("ascii"),
+        )
+        self._pin_and_name_queries = self.pin_and_name_lag
+        if self._pin_and_name_queries == 0:
+            self._take_pin_and_name()
+
+    def _take_pin_and_name(self) -> None:
+        self.pin_code, self.wifi_password, self.live_name = self._pending_pin_and_name
+        self._pending_pin_and_name = None
 
     def _cmd_AAE1(self, p):  # live mode
         frame = b"\xbb\xe1" + bytes([self.action])

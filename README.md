@@ -27,6 +27,7 @@ There is a companion project that provides a fully web browser-based controller 
   - [📁 Using the Internal Files Media Player](#-using-the-internal-files-media-player)
   - [🎵 Playing Files Stored on Device (via Services)](#-playing-files-stored-on-device-via-services)
   - [📤 Uploading Audio Files to Device](#-uploading-audio-files-to-device)
+  - [🔐 Live Name and PIN (via Services)](#-live-name-and-pin-via-services)
 - [🛠️ Troubleshooting](#️-troubleshooting)
 - [🧪 Running the Tests](#-running-the-tests)
 - [📄 License](#-license)
@@ -141,6 +142,8 @@ bluetoothctl
 - Pairing only needs to be done **once per device**. The pairing will persist.
 - You must enable Live Mode in HA first (even if it doesn't stay on) to make the speaker discoverable
 - Look for the device name with **(Live)** suffix — this is the Classic Bluetooth speaker
+
+To rename the `(Live)` speaker or change its PIN, see [Live Name and PIN](#-live-name-and-pin-via-services).
 
 ## 🔄 BLE Proxy Mode (Alternative Connection Method)
 
@@ -1112,6 +1115,36 @@ automation:
 - Check the **File Order** sensor to see the playback order
 - If you have multiple Skelly devices, specify `device_id` or `entity_id`
 - If you have only one device, these parameters can be omitted
+
+### 🔐 Live Name and PIN (via Services)
+
+Like the phone app and the web controller, the integration can rename the Classic Bluetooth speaker that live mode connects to, and change the PIN it pairs with. The current values are in the **Live Name** and **PIN Code** sensors. The BLE name the device advertises doesn't change.
+
+#### Set Live Name Service
+
+```yaml
+service: skelly_ultra.set_live_name
+data:
+  device_id: <device_id>  # Optional if you have only one device
+  name: Bones  # Shown as "Bones(Live)"
+```
+
+#### Set PIN Service
+
+```yaml
+service: skelly_ultra.set_pin
+data:
+  device_id: <device_id>  # Optional if you have only one device
+  pin: "0042"  # Quote it to keep leading zeros
+```
+
+**Notes**:
+
+- The name is at most 22 plain ASCII characters, with or without `(Live)` at the end (it is added if missing)
+- Each Skelly needs its own live name, because live mode pairs by name: a name another Skelly has is refused
+- The PIN is exactly 4 digits
+- Each service keeps the other value as it is, and checks afterwards that the device took the change
+- If live mode was paired before and can't connect after a change, remove the old pairing on the REST server host (`bluetoothctl remove <MAC_ADDRESS>`) and turn Live Mode on again, so it pairs anew
 
 ## 🛠️ Troubleshooting
 

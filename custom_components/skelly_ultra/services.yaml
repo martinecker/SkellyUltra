@@ -295,6 +295,46 @@ set_file_order:
       selector:
         object:
 
+set_live_name:
+  name: Set live name
+  description: Rename the classic Bluetooth speaker that live mode connects to. The device shows it as the name followed by "(Live)". The name the device advertises over BLE stays as it is. The PIN stays as it is.
+  fields:
+    device_id:
+      name: Device id
+      description: The device registry id of the Skelly device to target
+      example: "1234567890abcdef"
+    entity_id:
+      name: Entity id
+      description: An entity id associated with the device. If provided, the device_id will be derived from this entity
+      example: "sensor.skelly_ultra_live_name"
+    name:
+      name: Name
+      description: The new name, at most 22 plain ASCII characters, without "(Live)" (it is added if missing).
+      required: true
+      example: "Bones"
+      selector:
+        text:
+
+set_pin:
+  name: Set PIN
+  description: Set the 4-digit PIN that the classic Bluetooth speaker for live mode pairs with. The live name stays as it is.
+  fields:
+    device_id:
+      name: Device id
+      description: The device registry id of the Skelly device to target
+      example: "1234567890abcdef"
+    entity_id:
+      name: Entity id
+      description: An entity id associated with the device. If provided, the device_id will be derived from this entity
+      example: "sensor.skelly_ultra_pin_code"
+    pin:
+      name: PIN
+      description: The new PIN, exactly 4 digits. In YAML, quote it ("0042") so leading zeros are kept.
+      required: true
+      example: "1234"
+      selector:
+        text:
+
 perform:
   name: Perform
   description: Make the Skelly say a line in live mode, with eyes, lights and movement to match a mood. The line is either a literal message or written by an AI Task entity from a prompt (optionally looking at a camera snapshot). Turns live mode on if it is off and leaves it on. Returns status, line, mood, person_present and history; if a perform is already running on this Skelly, returns status busy and does nothing.

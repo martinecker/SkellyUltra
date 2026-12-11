@@ -487,6 +487,73 @@ def format_device() -> bytes:
     return build_cmd(const.CMD_FORMAT_DEVICE)
 
 
+def live_name_base(name: str) -> str:
+    """Return a live name without the "(Live)" suffix the device shows it with.
+
+    "Bones(Live)" and "Bones" both give "Bones".
+    """
+    trimmed = (name or "").strip()
+    if trimmed.endswith(const.LIVE_NAME_SUFFIX):
+        return trimmed[: -len(const.LIVE_NAME_SUFFIX)].rstrip()
+    return trimmed
+
+
+def live_name_error(name: str) -> str | None:
+    """Return why a live name can't be sent, or None if it can.
+
+    The name may come with or without the "(Live)" suffix. It must be plain
+    printable ASCII and at most MAX_LIVE_NAME_LENGTH characters without it.
+    """
+    base = live_name_base(name)
+    if not base:
+        return "The name cannot be empty"
+    if not all(" " <= ch <= "~" for ch in base):
+        return "The name can only use plain ASCII characters"
+    if len(base) > const.MAX_LIVE_NAME_LENGTH:
+        return f"The name cannot be longer than {const.MAX_LIVE_NAME_LENGTH} characters"
+    return None
+
+
+def pin_error(pin: str) -> str | None:
+    """Return why a classic Bluetooth PIN can't be sent, or None if it can."""
+    if len(pin) != 4 or not all("0" <= ch <= "9" for ch in pin):
+        return "The PIN must be exactly 4 digits"
+    return None
+
+
+def set_pin_and_name(pin: str, name: str, wifi_password: str | None = None) -> bytes:
+    """FB: set the classic Bluetooth (live mode) PIN and name.
+
+    Payload: PIN (4 ASCII), Wi-Fi password (8 ASCII), name length u8, name
+    (ASCII). The name is sent with the "(Live)" suffix, as the phone app does,
+    whether or not it comes with it. The Wi-Fi password should be the one
+    the device reported (BBE0), so it stays as it is; DEFAULT_WIFI_PASSWORD
+    is sent if it is missing or not 8 printable ASCII characters. No reply
+    is known: read BBE0 or BBE6 to see the result.
+
+    Raises:
+        ValueError: For a PIN that isn't 4 digits or a name live_name_error
+            refuses.
+    """
+    error = pin_error(pin) or live_name_error(name)
+    if error:
+        raise ValueError(error)
+    full_name = live_name_base(name) + const.LIVE_NAME_SUFFIX
+    if not (
+        wifi_password is not None
+        and len(wifi_password) == 8
+        and all(" " <= ch <= "~" for ch in wifi_password)
+    ):
+        wifi_password = const.DEFAULT_WIFI_PASSWORD
+    payload = (
+        pin.encode("ascii").hex()
+        + wifi_password.encode("ascii").hex()
+        + int_to_hex(len(full_name), 1)
+        + full_name.encode("ascii").hex()
+    ).upper()
+    return build_cmd(const.CMD_SET_PIN_AND_NAME, payload)
+
+
 def play_file(file_index: int) -> bytes:
     """C6 01: play the file with this serial (1-based).
 
