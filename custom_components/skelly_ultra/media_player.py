@@ -61,7 +61,7 @@ TARGET_PEAK_DB = -6.7
 # Faint noise prepended to live-mode audio. The Skelly mutes its speaker on
 # silence and drops about the first 0.1 s of sound when it unmutes, so a
 # silent lead-in doesn't help; noise around -50 dBFS RMS opens it in time.
-LEAD_IN_MS = 500
+LEAD_IN_MS = 150
 LEAD_IN_NOISE_DB = -45.0
 
 # How often the live speaker asks the REST server whether its clip still plays
