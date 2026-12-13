@@ -6,6 +6,7 @@ import {
 	deleteFile,
 	editFile,
 	errorMessage,
+	formatDevice,
 	playFile,
 	sendFile,
 	sendFileFromTts,
@@ -129,6 +130,8 @@ export class SkSkellyFiles extends LitElement {
 	@state() private _busy: ReadonlySet<string> = new Set();
 	@state() private _refreshing = false;
 	@state() private _cancelling = false;
+	// The Skelly is being formatted
+	@state() private _formatting = false;
 	// The play order the table shows until the Skelly reports it
 	@state() private _order?: PendingOrder;
 	// entry_id of the Skelly whose play order is being written
@@ -257,7 +260,8 @@ export class SkSkellyFiles extends LitElement {
 			}
 
 			button.refresh,
-			button.add {
+			button.add,
+			button.format {
 				display: inline-flex;
 				align-items: center;
 				gap: 4px;
@@ -272,17 +276,24 @@ export class SkSkellyFiles extends LitElement {
 			}
 
 			:host([narrow]) button.refresh,
-			:host([narrow]) button.add {
+			:host([narrow]) button.add,
+			:host([narrow]) button.format {
 				padding: 4px;
 			}
 
 			:host([narrow]) button.refresh .label,
-			:host([narrow]) button.add .label {
+			:host([narrow]) button.add .label,
+			:host([narrow]) button.format .label {
 				display: none;
 			}
 
+			button.format {
+				color: var(--error-color, #db4437);
+			}
+
 			button.refresh:disabled,
-			button.add:disabled {
+			button.add:disabled,
+			button.format:disabled {
 				color: var(--disabled-text-color, #999);
 				cursor: default;
 			}
@@ -335,6 +346,7 @@ export class SkSkellyFiles extends LitElement {
 		const reading = live && payload.refreshing;
 		const readOnly = !live || !payload.available || !this._actionTarget;
 		const addBlocked = this._addBlockedReason(live, payload);
+		const formatBlocked = this._formatBlockedReason(live, payload, addBlocked);
 		return html`
 			<div class="status">
 				<span class="dot ${live && !payload.available ? "unavailable" : status}"></span>
@@ -372,6 +384,19 @@ export class SkSkellyFiles extends LitElement {
 				>
 					<ha-icon icon="mdi:plus"></ha-icon>
 					<span class="label">${strings.addFile}</span>
+				</button>
+				<button
+					class="format"
+					title=${formatBlocked ?? strings.formatTitle}
+					aria-label=${strings.format}
+					?disabled=${formatBlocked !== undefined}
+					@click=${this._format}
+				>
+					<ha-icon
+						class=${this._formatting ? "spin" : ""}
+						icon=${this._formatting ? "mdi:loading" : "mdi:delete-forever"}
+					></ha-icon>
+					<span class="label">${strings.format}</span>
 				</button>
 			</div>
 			${error ? html`<p class="error">${error}</p>` : nothing}
@@ -931,6 +956,57 @@ export class SkSkellyFiles extends LitElement {
 			this._toast(strings.transferCancelFailed(errorMessage(err)));
 		} finally {
 			this._cancelling = false;
+		}
+	}
+
+	// Why the Skelly can't be formatted right now, if it can't: when no
+	// file can be added, while a file plays or while it's being formatted
+	private _formatBlockedReason(
+		live: boolean,
+		payload: FilesPayload | undefined,
+		addBlocked: string | undefined,
+	): string | undefined {
+		if (addBlocked !== undefined) {
+			return addBlocked;
+		}
+		if (payload && this._playback.playingIndex(payload) !== null) {
+			return strings.formatPlaying;
+		}
+		if (this._formatting) {
+			return strings.formatting;
+		}
+		if (live && payload?.refreshing) {
+			return strings.readingBusy;
+		}
+		return undefined;
+	}
+
+	// Erases every file, after the user confirms a warning
+	private async _format() {
+		const hass = this.hass;
+		const target = this._actionTarget;
+		const payload = this._payload;
+		const confirm = this.renderRoot.querySelector<SkConfirm>("sk-confirm");
+		if (!hass || !target || !payload || !confirm || this._formatting) {
+			return;
+		}
+		const confirmed = await confirm.ask({
+			title: strings.formatDialogTitle,
+			message: strings.formatMessage(payload.name),
+			confirmLabel: strings.formatConfirm,
+			destructive: true,
+		});
+		if (!confirmed || this._formatting) {
+			return;
+		}
+		this._formatting = true;
+		try {
+			await formatDevice(hass, target);
+			this._toast(strings.formatted);
+		} catch (err) {
+			this._toast(strings.formatFailed(errorMessage(err)));
+		} finally {
+			this._formatting = false;
 		}
 	}
 

@@ -96,6 +96,17 @@ export const strings = {
 	deleteFailed: (name: string, message: string) =>
 		`Couldn't delete ${name}: ${message}`,
 	deleted: (name: string) => `Deleted ${name}`,
+	// Format
+	format: "Format",
+	formatTitle: "Erase every file on the Skelly",
+	formatDialogTitle: "Format the Skelly?",
+	formatMessage: (name: string) =>
+		`This erases every file on ${name}, the default sounds included, and can't be undone. The default sounds can't be saved first. Copies of your own clips in Home Assistant's upload folder are kept, so you can send them again.`,
+	formatConfirm: "Erase everything",
+	formatting: "Formatting the Skelly…",
+	formatPlaying: "Stop the file that's playing before formatting",
+	formatFailed: (message: string) => `Couldn't format the Skelly: ${message}`,
+	formatted: "Formatted: the Skelly has no files now",
 	edit: "Edit",
 	// Play order
 	columnEnabledTitle: "In the play order",

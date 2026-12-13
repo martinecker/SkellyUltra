@@ -1,6 +1,7 @@
 """Format the device: erase every file, the default sounds included.
 
-The format_device action and the Format Device button both come here. The
+The format_device action (which the Skelly panel's Format button calls)
+and the Format Device button both come here. The
 app calls this a factory reset (C8, PROTOCOL.md section 12). It can't be
 undone, and the default sounds can't be downloaded from the device first.
 """

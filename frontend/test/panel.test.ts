@@ -144,6 +144,9 @@ const button = (panel: Panel, fileIndex: number, cls: string) =>
 const refreshButton = (panel: Panel) =>
 	view(panel).querySelector("button.refresh") as HTMLButtonElement;
 
+const formatButton = (panel: Panel) =>
+	view(panel).querySelector("button.format") as HTMLButtonElement;
+
 const confirmDialog = (panel: Panel) =>
 	view(panel).querySelector("sk-confirm")?.shadowRoot as ShadowRoot;
 
@@ -515,6 +518,91 @@ describe("panel", () => {
 			device_id: DEVICE_ID,
 			refresh: true,
 		});
+	});
+
+	it("formats the Skelly only after confirming a warning", async () => {
+		const messages = toasts();
+		const { hass } = fakeHass(one);
+		const panel = await showPanel(hass);
+		const dialog = () =>
+			confirmDialog(panel).querySelector("dialog") as HTMLDialogElement;
+
+		formatButton(panel).click();
+		await settle(panel);
+		expect(dialog().open).toBe(true);
+		expect(dialog().textContent).toContain("Format the Skelly?");
+		expect(dialog().textContent).toContain(
+			"erases every file on Skelly Santa, the default sounds included",
+		);
+		(
+			confirmDialog(panel).querySelector("button.cancel") as HTMLElement
+		).click();
+		await settle(panel);
+		expect(dialog().open).toBe(false);
+		expect(hass.callService).not.toHaveBeenCalled();
+
+		formatButton(panel).click();
+		await settle(panel);
+		const erase = confirmDialog(panel).querySelector(
+			"button.confirm",
+		) as HTMLElement;
+		expect(erase.textContent?.trim()).toBe("Erase everything");
+		expect(erase.classList.contains("destructive")).toBe(true);
+		erase.click();
+		await settle(panel);
+		expect(hass.callService).toHaveBeenCalledWith(
+			"skelly_ultra",
+			"format_device",
+			{ device_id: DEVICE_ID, confirm: true },
+			undefined,
+			false,
+			false,
+		);
+		expect(messages).toContain("Formatted: the Skelly has no files now");
+	});
+
+	it("says why a format failed", async () => {
+		const messages = toasts();
+		const { hass } = fakeHass(one);
+		hass.callService.mockRejectedValueOnce({
+			message: "The Skelly is playing a file",
+		});
+		const panel = await showPanel(hass);
+		formatButton(panel).click();
+		await settle(panel);
+		(
+			confirmDialog(panel).querySelector("button.confirm") as HTMLElement
+		).click();
+		await settle(panel);
+		expect(messages).toContain(
+			"Couldn't format the Skelly: The Skelly is playing a file",
+		);
+		expect(formatButton(panel).disabled).toBe(false);
+	});
+
+	it("can't format while disconnected, reading or during a transfer", async () => {
+		const offline = fakeHass(one, { ...idlePayload, available: false });
+		expect(formatButton(await showPanel(offline.hass)).disabled).toBe(true);
+		document.body.innerHTML = "";
+
+		const reading = fakeHass(one, { ...idlePayload, refreshing: true });
+		expect(formatButton(await showPanel(reading.hass)).disabled).toBe(true);
+		document.body.innerHTML = "";
+
+		const sending = fakeHass(one, filesFixture as FilesPayload);
+		expect(formatButton(await showPanel(sending.hass)).disabled).toBe(true);
+	});
+
+	it("can't format while a file plays", async () => {
+		const { hass } = fakeHass(one);
+		const panel = await showPanel(hass);
+		expect(formatButton(panel).disabled).toBe(false);
+		button(panel, 1, "play").click();
+		await settle(panel);
+		expect(formatButton(panel).disabled).toBe(true);
+		expect(formatButton(panel).title).toBe(
+			"Stop the file that's playing before formatting",
+		);
 	});
 
 	it("is read-only except Refresh while the Skelly is disconnected", async () => {

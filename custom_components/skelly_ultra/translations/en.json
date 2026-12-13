@@ -234,7 +234,7 @@
     },
     "format_device": {
       "name": "Format device",
-      "description": "Erase every file on the device, the default sounds included. The app calls this a factory reset. It can't be undone, and the default sounds can't be downloaded from the device first. Refused while the device is playing a file. Saved copies in the upload folder are kept, so clips can be uploaded again. The Format Device button does the same after a second press.",
+      "description": "Erase every file on the device, the default sounds included. The app calls this a factory reset. It can't be undone, and the default sounds can't be downloaded from the device first. Refused while the device is playing a file. Saved copies in the upload folder are kept, so clips can be uploaded again. The Skelly panel's Format button and the Format Device button do the same after a warning.",
       "fields": {
         "device_id": {
           "name": "Device ID",

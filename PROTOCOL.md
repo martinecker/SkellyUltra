@@ -460,7 +460,7 @@ The play order is the list of serials the device plays in turn; BBD1 reports it.
 - **The device doesn't take the deleted file out of the play order.** The entries of files that moved follow their files to the new serials, but the deleted file's entry keeps its old serial, which may now belong to another file or to none. From `[8, 16, 15, 14, …]`, deleting 15 and then 14 gave `[8, 14, 15, 14, …]`: 15 is a serial no file has, and 14 is listed twice. Since C9 carries the name, the device probably keeps each entry's name and matches it to the files again; an entry whose file is gone keeps its old serial.
 - This integration remembers the enabled files before a delete and afterwards writes them again, minus the deleted one, finding each by cluster and name rather than by its old serial.
 - **C8** formats the storage: every file goes, the default sounds included. The app lists it as a factory reset. Whether the default sounds come back is *unknown*, and they can't be downloaded from the device.
-- This integration sends C8 from the `format_device` action (it needs `confirm: true`) and from the Format Device button, which only warns on its first press and formats on a second press within 30 s. Both wait for BBC8, then read D2 before D0, since a device with no files may send no BBD0 at all.
+- This integration sends C8 from the `format_device` action (it needs `confirm: true`), from the Skelly panel's Format button (which calls that action after a warning dialog) and from the Format Device button, which only warns on its first press and formats on a second press within 30 s. Both wait for BBC8, then read D2 before D0, since a device with no files may send no BBD0 at all.
 
 ## 13. Jaw movement data (CD)
 

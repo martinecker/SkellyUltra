@@ -293,6 +293,7 @@ For each device the panel shows its connection status, free space and files, wit
 - ➕ **Add a file** from your computer (**Upload**, administrators only), from Home Assistant's **Media library**, from a **URL**, or record it with any **Text to speech** engine. Uploaded files are kept in Media › My media › skelly_ultra, so you can send them again later.
 - 📚 **Add several files at once**: pick or drop several audio files on **Upload**. Each gets a name from its filename, which you can change, and the whole batch is checked against the device's 30-file limit and free space before anything is sent. The files are then sent one after another, with each file's status, **Retry** for any that failed, and **Cancel the rest**. Afterwards the files that played before keep their order, and the new files follow in the order you picked them. Keep the browser tab open until the batch is done; other pages of Home Assistant are fine.
 - 🗑️ **Delete** a file
+- 💥 **Format** the device: erases every file, the default sounds included. The panel warns first and formats only when you confirm. The **Format Device** button on the device page does the same after a second press.
 - 🔄 **Refresh** the file list from the device. **Details** shows each file's index and cluster.
 
 <p>

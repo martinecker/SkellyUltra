@@ -85,6 +85,11 @@ export const stopFile = (
 	fileIndex: number,
 ) => call(hass, "stop_file", target, { file_index: fileIndex });
 
+// Erases every file on the Skelly, the default sounds included. The
+// action refuses without confirm: true; the panel asks the user first.
+export const formatDevice = (hass: HomeAssistant, target: ActionTarget) =>
+	call(hass, "format_device", target, { confirm: true });
+
 export const deleteFile = (
 	hass: HomeAssistant,
 	target: ActionTarget,
