@@ -22,6 +22,7 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.util.hass_dict import HassKey
 
 from .const import DOMAIN, MOODS
+from .media_player import PreparedAudio
 from .stage import (
     MOOD_AUTO,
     MOOD_NONE,
@@ -32,6 +33,7 @@ from .stage import (
     RecentHistory,
     SkellyStage,
     StageState,
+    async_audio_with_look,
     async_generate_ai_data,
     async_remove_file,
     async_render_tts,
@@ -180,6 +182,16 @@ class _Participant:
         self.look_applied = False
         self.movement_sent = False
         self.current_mood: str | None = None
+        # One of its lines started playing
+        self.spoke = False
+
+
+# A Skelly's eye icon, lights and mood
+type _LookBefore = tuple[int | None, list[dict[str, Any]], str | None]
+
+
+class _SpeechFailed(Exception):
+    """A line's speech couldn't be rendered; the cause says why."""
 
 
 class _Line:
@@ -189,6 +201,10 @@ class _Line:
         self.mood = mood
         self.spoken = False
         self.audio: asyncio.Task[Path] | None = None
+        # The speaker's eyes, lights and mood before this line's mood went
+        # on ahead (while another Skelly spoke), to put back if the line
+        # isn't spoken
+        self.look_before: _LookBefore | None = None
 
 
 class _Converse:
@@ -264,7 +280,7 @@ class _Converse:
                         await self._async_discard_audio()
 
                 self.background_task = start_in_background(
-                    self.hass, play_all(), "Converse"
+                    self.hass, play_all(), "Converse", started
                 )
                 await async_wait_started(self.background_task, started)
         finally:
@@ -455,7 +471,9 @@ class _Converse:
     async def _async_play_all(self, started: asyncio.Future[None]) -> None:
         """Play the lines in order, then restore every Skelly's look.
 
-        Sets started once the first line is playing.
+        While a line plays, the next one is processed, and its speaker's mood
+        goes on if that's another Skelly. Sets started once the first line
+        is playing.
         """
         data = self.data
         for participant in self.participants:
@@ -467,12 +485,18 @@ class _Converse:
 
         # The Skelly whose line is starting or playing
         speaking: _Participant | None = None
+        # The next line, being prepared
+        next_audio: asyncio.Task[PreparedAudio] | None = None
         try:
             for number, line in enumerate(self.lines, start=1):
-                assert line.audio is not None
+                if next_audio is None:
+                    # Nobody speaks now, so the mood can go on right away
+                    next_audio = self._start_preparing(line, with_mood=True)
+                preparing, next_audio = next_audio, None
                 try:
-                    audio_path = await line.audio
-                except HomeAssistantError as err:
+                    audio = await preparing
+                except _SpeechFailed as failed:
+                    err = failed.__cause__
                     if data["on_line_error"] == LINE_ERROR_ABORT:
                         raise HomeAssistantError(
                             f"Line {number} ({line.speaker.name}): {err}"
@@ -483,12 +507,21 @@ class _Converse:
                         line.speaker.name,
                         err,
                     )
+                    await self._async_undo_mood_ahead(line)
                     continue
+                except HomeAssistantError as err:
+                    raise HomeAssistantError(
+                        f"Line {number} ({line.speaker.name}): {err}"
+                    ) from err
+                except Exception as err:
+                    raise HomeAssistantError(
+                        f"Line {number} ({line.speaker.name}): converse failed: {err}"
+                    ) from err
 
                 speaker = line.speaker
                 speaking = speaker
                 try:
-                    playback = await self._async_start_line(speaker, line, audio_path)
+                    playback = await self._async_start_line(speaker, line, audio)
                 except HomeAssistantError as err:
                     raise HomeAssistantError(
                         f"Line {number} ({speaker.name}): {err}"
@@ -498,8 +531,15 @@ class _Converse:
                         f"Line {number} ({speaker.name}): converse failed: {err}"
                     ) from err
                 line.spoken = True
+                speaker.spoke = True
                 if not started.done():
                     started.set_result(None)
+                if number < len(self.lines):
+                    following = self.lines[number]
+                    # Not on the Skelly speaking: its look stays for its line
+                    next_audio = self._start_preparing(
+                        following, with_mood=following.speaker is not speaker
+                    )
                 await asyncio.shield(playback)
                 speaking = None
                 if number < len(self.lines) and data["pause"]:
@@ -512,35 +552,95 @@ class _Converse:
                 await speaking.stage.async_stop_playback("Converse")
             raise
         finally:
+            if next_audio is not None:
+                next_audio.cancel()
+                await asyncio.gather(next_audio, return_exceptions=True)
+            for line in self.lines:
+                await self._async_undo_mood_ahead(line)
             await self._async_restore()
 
-    async def _async_start_line(
-        self, speaker: _Participant, line: _Line, audio_path: Path
-    ) -> asyncio.Task:
-        """Apply the line's mood and movement on its speaker and start it."""
-        stage = speaker.stage
+    def _start_preparing(
+        self, line: _Line, with_mood: bool
+    ) -> asyncio.Task[PreparedAudio]:
+        """Start getting a line ready to play: its audio, and its mood if asked.
+
+        The task raises _SpeechFailed if the line's speech couldn't be
+        rendered.
+        """
+        return asyncio.create_task(self._async_prepare(line, with_mood))
+
+    async def _async_prepare(self, line: _Line, with_mood: bool) -> PreparedAudio:
+        audio = asyncio.create_task(self._async_prepare_audio(line))
+        if not with_mood:
+            return await audio
+        return await async_audio_with_look(
+            asyncio.create_task(self._async_apply_mood(line, ahead=True)), audio
+        )
+
+    async def _async_prepare_audio(self, line: _Line) -> PreparedAudio:
+        assert line.audio is not None
+        try:
+            audio_path = await line.audio
+        except HomeAssistantError as err:
+            raise _SpeechFailed from err
+        return await line.speaker.stage.live_player().async_prepare(audio_path)
+
+    async def _async_apply_mood(self, line: _Line, ahead: bool = False) -> None:
+        """Put the line's mood on its speaker, unless it has it already.
+
+        ahead: before the line is due, while another Skelly speaks.
+        """
+        speaker = line.speaker
         mood_def = MOODS.get(line.mood)
         if mood_def and line.mood != speaker.current_mood:
+            if ahead:
+                eye_icon, lights, _action = speaker.stage.snapshot_look()
+                line.look_before = (eye_icon, lights, speaker.current_mood)
             speaker.look_applied = True
-            await stage.async_apply_mood(mood_def)
+            await speaker.stage.async_apply_mood(mood_def)
             speaker.current_mood = line.mood
+
+    async def _async_undo_mood_ahead(self, line: _Line) -> None:
+        """Put back the look from before a mood put on ahead, if the line
+        wasn't spoken. Best effort."""
+        if line.look_before is None or line.spoken:
+            return
+        eye_icon, lights, mood = line.look_before
+        line.look_before = None
+        speaker = line.speaker
+        # A Skelly that never spoke is restored at the end anyway
+        if speaker.spoke:
+            await speaker.stage.async_restore_look(eye_icon, lights)
+            speaker.current_mood = mood
+
+    async def _async_start_line(
+        self, speaker: _Participant, line: _Line, audio: PreparedAudio
+    ) -> asyncio.Task:
+        """Apply the line's mood (if not yet) and movement and start it."""
+        stage = speaker.stage
+        await self._async_apply_mood(line)
         action = stage.movement_action(
             line.mood, self.data["movement"], speaker.parts_bits
         )
         if action:
             speaker.movement_sent = True
             await stage.async_send_movement(action)
-        return await stage.live_player().async_start_playback(audio_path)
+        return await stage.live_player().async_start_playback(audio)
 
     async def _async_restore(self) -> None:
         """Restore the look of every Skelly the conversation changed."""
         for participant in self.participants:
             stage = participant.stage
-            if participant.look_applied and self.data["restore"]:
+            # A mood put on ahead for a line that never played goes too
+            if participant.look_applied and (
+                self.data["restore"] or not participant.spoke
+            ):
                 await stage.async_restore_look(
                     participant.old_eye_icon, participant.old_lights
                 )
-            if participant.movement_sent and self.data["restore_movement"]:
+            if participant.movement_sent and (
+                self.data["restore_movement"] or not participant.spoke
+            ):
                 await stage.async_restore_movement(participant.old_action)
 
 

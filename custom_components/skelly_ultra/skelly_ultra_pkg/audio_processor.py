@@ -8,6 +8,7 @@ Handles audio file conversion to the format the phone app uploads:
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from io import BytesIO
 import logging
 import os
@@ -22,6 +23,15 @@ logger = logging.getLogger(__name__)
 
 class AudioProcessingError(Exception):
     """Base exception for audio processing errors."""
+
+
+@dataclass(frozen=True)
+class ProcessedAudio:
+    """Encoded audio and how long it plays."""
+
+    data: bytes
+    # Length in seconds, lead-in included
+    duration: float
 
 
 class AudioProcessor:
@@ -163,7 +173,15 @@ class AudioProcessor:
         )
 
     @classmethod
-    def process_to_bytes(
+    def process_to_bytes(cls, input_path: str | Path, **kwargs) -> bytes:
+        """Process audio file and return the encoded audio data as bytes.
+
+        See process_audio for the arguments.
+        """
+        return cls.process_audio(input_path, **kwargs).data
+
+    @classmethod
+    def process_audio(
         cls,
         input_path: str | Path,
         target_sample_rate: int | None = None,
@@ -174,8 +192,8 @@ class AudioProcessor:
         output_format: str = "wav",
         lead_in_ms: int = 0,
         lead_in_noise_db: float | None = None,
-    ) -> bytes:
-        """Process audio file and return the encoded audio data as bytes.
+    ) -> ProcessedAudio:
+        """Process audio file and return the encoded audio and its length.
 
         Args:
             input_path: Path to input audio file (any format supported by pydub)
@@ -191,7 +209,7 @@ class AudioProcessor:
                 in dBFS instead of silence (default: None, silence)
 
         Returns:
-            Encoded audio file data as bytes
+            The encoded audio file data and its length in seconds
 
         Raises:
             AudioProcessingError: If processing fails
@@ -311,7 +329,7 @@ class AudioProcessor:
                 output_format.upper(),
             )
 
-            return output_data
+            return ProcessedAudio(output_data, len(audio) / 1000.0)
 
     @classmethod
     def validate_audio(cls, file_path: str | Path) -> dict[str, any]:

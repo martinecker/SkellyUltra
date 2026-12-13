@@ -565,13 +565,24 @@ async def async_run_marked_busy(
 
 
 def start_in_background(
-    hass: HomeAssistant, coro: Coroutine[Any, Any, None], what: str
+    hass: HomeAssistant,
+    coro: Coroutine[Any, Any, None],
+    what: str,
+    started: asyncio.Future[None],
 ) -> asyncio.Task:
-    """Run the rest of a run as a background task; failures are logged."""
+    """Run the rest of a run as a background task.
+
+    Failures after started is set are logged; earlier ones reach the caller
+    through async_wait_started.
+    """
     task = hass.async_create_background_task(coro, f"skelly_ultra {what.lower()}")
 
     def log_result(done: asyncio.Task) -> None:
-        if not done.cancelled() and (err := done.exception()) is not None:
+        if done.cancelled():
+            return
+        # Retrieved either way, so asyncio doesn't report it as never read
+        err = done.exception()
+        if err is not None and started.done():
             _LOGGER.error("%s failed: %s", what, err)
 
     task.add_done_callback(log_result)
@@ -579,10 +590,50 @@ def start_in_background(
 
 
 async def async_wait_started(task: asyncio.Task, started: asyncio.Future[None]) -> None:
-    """Wait until playback has started, or raise why the task ended before."""
-    await asyncio.wait({started, task}, return_when=asyncio.FIRST_COMPLETED)
+    """Wait until playback has started, or raise why the task ended before.
+
+    If the caller is cancelled before that, the task is cancelled too.
+    """
+    try:
+        await asyncio.wait({started, task}, return_when=asyncio.FIRST_COMPLETED)
+    except asyncio.CancelledError:
+        if not started.done():
+            task.cancel()
+        raise
     if not started.done():
         task.result()
+
+
+async def async_audio_with_look[T](
+    look: asyncio.Task[None], audio: asyncio.Task[T]
+) -> T:
+    """Wait for a look being applied and audio being prepared; return the audio.
+
+    If the audio fails, the look is still finished, not cut off halfway
+    through its writes, so it can be restored; then the audio's error is
+    raised. If the look fails, the audio is cancelled. If the caller is
+    cancelled, both are.
+    """
+    tasks = (look, audio)
+    try:
+        await asyncio.wait(tasks, return_when=asyncio.FIRST_EXCEPTION)
+        if audio.done() and audio.exception() is not None:
+            # Finish the look; its own failure matters less than the audio's
+            await asyncio.wait([look])
+            if not look.cancelled():
+                look.exception()
+            audio.result()
+        if look.done() and look.exception() is not None:
+            audio.cancel()
+            await asyncio.gather(audio, return_exceptions=True)
+            look.result()
+        await look
+        return await audio
+    except asyncio.CancelledError:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        raise
 
 
 async def async_wait_all(tasks: list[asyncio.Task]) -> None:

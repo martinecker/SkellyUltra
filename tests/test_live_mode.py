@@ -1,7 +1,9 @@
 """Live mode: the Skelly as a Bluetooth speaker, and the perform action."""
 
 import asyncio
+import itertools
 import tempfile
+import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -237,6 +239,91 @@ async def test_perform_tts_failure(
     with pytest.raises(HomeAssistantError, match="Text-to-speech.*failed"):
         await perform(hass, message="Hi", mood="spooky")
     assert rest_server.plays == []
+
+
+async def test_perform_tts_failure_puts_the_look_back_even_without_restore(
+    hass, setup_integration, device, rest_server, tts_entity
+):
+    """The mood goes on while the speech renders; a line never said undoes it."""
+    device.eye_icon = 3
+    device.action = 255
+    await advance(hass, 31)  # next poll picks up the look above
+
+    def slow_failure(message, language, options):
+        time.sleep(0.3)  # long enough for the mood to go on
+        raise RuntimeError("voice service down")
+
+    tts_entity.get_tts_audio = slow_failure
+    device.writes.clear()
+    with pytest.raises(HomeAssistantError, match="Text-to-speech.*failed"):
+        await perform(
+            hass,
+            message="Hi",
+            mood="spooky",
+            movement=["head"],
+            restore=False,
+            restore_movement=False,
+        )
+    assert rest_server.plays == []
+    # The mood went on completely, then the look before it came back
+    assert len(light_writes(device, ALL_LIGHTS)) == 2
+    assert device.eye_icon == 3
+    assert device.lights[0].effect_mode != 3, "spooky pulse gone"
+    assert device.action == 255, "movement back as it was"
+
+
+async def test_perform_cancelled_before_speaking_stops_without_waiting(
+    hass, setup_integration, device, rest_server, tts_entity
+):
+    """Stopped while the speech renders, with wait_until_done off: no line plays."""
+    original = tts_entity.get_tts_audio
+
+    def slow(message, language, options):
+        time.sleep(0.3)
+        return original(message, language, options)
+
+    tts_entity.get_tts_audio = slow
+    call = asyncio.create_task(
+        perform(hass, message="Hi", mood="spooky", wait_until_done=False)
+    )
+    await asyncio.sleep(0.1)
+    call.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    await asyncio.sleep(0.5)
+    await hass.async_block_till_done()
+    assert rest_server.plays == []
+    assert not setup_integration.runtime_data.perform.running
+    assert device.eye_icon == 1, "look restored"
+
+
+async def test_speaker_asks_more_often_near_the_clips_end(
+    hass, setup_integration, rest_server, tts_entity, monkeypatch
+):
+    """Knowing the clip's length, the speaker notices its end sooner."""
+    monkeypatch.setattr(media_player_module, "STATUS_POLL_INTERVAL", 0.5)
+    monkeypatch.setattr(media_player_module, "END_POLL_INTERVAL", 0.05)
+    rest_server.clip_polls = 5  # the 1.5 s clip ends a little after 1.5 s
+    async with asyncio.timeout(10):
+        await perform(hass, message="Hi", mood="none", movement=["none"])
+    gaps = [b - a for a, b in itertools.pairwise(rest_server.status_poll_times)]
+    assert gaps[0] > 0.4, "the usual pace at first"
+    assert min(gaps) < 0.25, "faster around the end"
+
+
+@pytest.mark.parametrize(
+    ("expected_end", "now", "delay"),
+    [
+        (None, 0.0, 1.0),  # length unknown
+        (5.0, 0.0, 1.0),  # far from the end
+        (5.0, 4.5, 0.5),  # the last stretch, in one wait
+        (5.0, 4.9, 0.2),  # at the end
+        (5.0, 7.0, 0.2),  # a little past it
+        (5.0, 9.0, 1.0),  # long past it: back to the usual pace
+    ],
+)
+def test_speaker_polls_more_often_around_the_clips_end(expected_end, now, delay):
+    assert media_player_module._poll_delay(expected_end, now) == pytest.approx(delay)
 
 
 async def test_send_file_from_tts(hass, setup_integration, device, tts_entity):

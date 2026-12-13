@@ -15,6 +15,7 @@ from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import device_registry as dr, llm
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 
+from custom_components.skelly_ultra import media_player as media_player_module
 from custom_components.skelly_ultra import stage as stage_module
 from custom_components.skelly_ultra.const import (
     CONF_DEVICE_TYPE,
@@ -52,6 +53,14 @@ class LoggingRestServer(FakeRestServer):
         if self.connected and self.up:
             self.log.append((self.label, self.plays[-1]))
         return reply
+
+    # Called on each status poll while this server plays
+    on_playing_poll: Any = None
+
+    async def _status(self, method, url, data):
+        if self.playing and self.on_playing_poll is not None:
+            self.on_playing_poll()
+        return await super()._status(method, url, data)
 
 
 class FakeAI:
@@ -329,6 +338,104 @@ async def test_converse_speaks_lines_in_turn_with_own_voices_and_moods(
     assert item["type"] == "object"
     assert set(item["required"]) == {"speaker", "text", "mood"}
     assert item["properties"]["speaker"]["enum"] == ["Bones", "Rattles"]
+
+
+async def test_converse_gets_the_next_speaker_ready_while_a_line_plays(
+    hass, skellys, fake_ai, tts_entity, monkeypatch
+):
+    """Rattles' mood is on before Bones has finished; Bones' own look waits."""
+    monkeypatch.setattr(media_player_module, "STATUS_POLL_INTERVAL", 0.01)
+    rattles = skellys.devices[1]
+    bones_server, rattles_server = skellys.servers
+    bones_server.clip_polls = rattles_server.clip_polls = 5
+    fake_ai.answer = {
+        "topic": "who is scarier",
+        "lines": [
+            {"speaker": "Bones", "text": "I am the scariest.", "mood": "menacing"},
+            {"speaker": "Rattles", "text": "No, I am!", "mood": "playful"},
+            {"speaker": "Rattles", "text": "Boo!", "mood": "spooky"},
+        ],
+    }
+    # Eyes of the other Skelly while each one speaks
+    rattles_eyes: list[int] = []
+    bones_server.on_playing_poll = lambda: rattles_eyes.append(rattles.eye_icon)
+    own_eyes: list[int] = []
+    rattles_server.on_playing_poll = lambda: own_eyes.append(rattles.eye_icon)
+
+    result = await converse(hass, skellys)
+
+    assert [x["spoken"] for x in result["lines"]] == [True, True, True]
+    # playful (13) went on Rattles while Bones still spoke
+    assert rattles_eyes and rattles_eyes[-1] == 13
+    # Rattles' next line doesn't change its look while it speaks: playful
+    # all through its first line, then spooky (9) for the second
+    assert own_eyes[0] == 13 and own_eyes[-1] == 9
+    first_line = own_eyes[: own_eyes.index(9)]
+    assert set(first_line) == {13}
+    assert [look.eye_icon for _label, look in skellys.log] == [5, 13, 9]
+
+
+async def test_converse_undoes_a_mood_put_on_ahead_for_a_line_never_said(
+    hass, skellys, fake_ai, tts_entity
+):
+    """Even without restore: Rattles never spoke, so it looks as before."""
+    rattles = skellys.devices[1]
+    rattles.eye_icon = 3
+    await advance(hass, 31)  # next poll picks up the look above
+    fake_ai.answer = {
+        "topic": "who is scarier",
+        "lines": [
+            {"speaker": "Bones", "text": "I am the scariest.", "mood": "menacing"},
+            {"speaker": "Rattles", "text": "No, I am!", "mood": "playful"},
+        ],
+    }
+    original = tts_entity.get_tts_audio
+
+    def rattles_fails(message, language, options):
+        if message == "No, I am!":
+            raise RuntimeError("voice service down")
+        return original(message, language, options)
+
+    tts_entity.get_tts_audio = rattles_fails
+    rattles.writes.clear()
+    result = await converse(hass, skellys, restore=False)
+
+    assert [x["spoken"] for x in result["lines"]] == [True, False]
+    assert len([w for w in rattles.writes if w[:2] == b"\xaa\xf1"]) == 2, (
+        "mood on, then the old look back"
+    )
+    assert rattles.eye_icon == 3
+    assert skellys.devices[0].eye_icon == 5, "Bones spoke: keeps its mood"
+
+
+async def test_converse_takes_back_a_mood_put_on_ahead_after_a_skelly_spoke(
+    hass, skellys, fake_ai, tts_entity
+):
+    """Without restore, Bones keeps the mood of the line it said, not of the
+    line it didn't."""
+    fake_ai.answer = {
+        "topic": "who is scarier",
+        "lines": [
+            {"speaker": "Bones", "text": "I am the scariest.", "mood": "menacing"},
+            {"speaker": "Rattles", "text": "No, I am!", "mood": "playful"},
+            {"speaker": "Bones", "text": "Hmph.", "mood": "spooky"},
+        ],
+    }
+    original = tts_entity.get_tts_audio
+
+    def fail_on_hmph(message, language, options):
+        if message == "Hmph.":
+            raise RuntimeError("voice service down")
+        return original(message, language, options)
+
+    tts_entity.get_tts_audio = fail_on_hmph
+    result = await converse(hass, skellys, restore=False)
+
+    assert [x["spoken"] for x in result["lines"]] == [True, True, False]
+    bones, rattles = skellys.devices
+    assert bones.eye_icon == 5, "menacing, from the line Bones said"
+    assert bones.lights[0].rgb == (255, 0, 0)
+    assert rattles.eye_icon == 13
 
 
 async def test_converse_history_avoids_recent_topics(

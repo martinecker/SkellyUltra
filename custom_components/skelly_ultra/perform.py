@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from pathlib import Path
 from typing import Any
 
 import voluptuous as vol
@@ -20,6 +19,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 
 from .const import DOMAIN, MOODS
+from .media_player import PreparedAudio
 from .stage import (
     MOOD_AUTO,
     MOOD_NONE,
@@ -30,6 +30,7 @@ from .stage import (
     RecentHistory,
     SkellyStage,
     StageState,
+    async_audio_with_look,
     async_generate_ai_data,
     async_remove_file,
     async_render_tts,
@@ -168,30 +169,17 @@ class _Perform:
         else:
             line = data["message"]
 
-        audio_path = await async_render_tts(
-            self.hass,
-            line,
-            data["tts_entity"],
-            data.get("language"),
-            data.get("tts_options"),
-        )
         started: asyncio.Future[None] = asyncio.get_running_loop().create_future()
-
-        async def perform_line() -> None:
-            try:
-                await self._async_perform_line(
-                    audio_path, mood, movement, parts_bits, started
-                )
-            finally:
-                await async_remove_file(self.hass, audio_path)
-
+        perform_line = self._async_perform_line(
+            line, mood, movement, parts_bits, started
+        )
         if data["wait_until_done"]:
-            await perform_line()
+            await perform_line
         else:
             # Return once the line starts playing, so callers can act on it
             # (e.g. notify) while the Skelly speaks; the rest runs on.
             self.background_task = start_in_background(
-                self.hass, perform_line(), "Perform"
+                self.hass, perform_line, "Perform", started
             )
             await async_wait_started(self.background_task, started)
 
@@ -261,9 +249,24 @@ class _Perform:
 
         return line, mood, person_present_from(result, camera)
 
+    async def _async_prepare_audio(self, line: str) -> PreparedAudio:
+        """Render the line and process it for the live-mode speaker."""
+        data = self.data
+        audio_path = await async_render_tts(
+            self.hass,
+            line,
+            data["tts_entity"],
+            data.get("language"),
+            data.get("tts_options"),
+        )
+        try:
+            return await self.stage.live_player().async_prepare(audio_path)
+        finally:
+            await async_remove_file(self.hass, audio_path)
+
     async def _async_perform_line(
         self,
-        audio_path: Path,
+        line: str,
         mood: str,
         movement: list[str],
         parts_bits: int | None,
@@ -271,7 +274,10 @@ class _Perform:
     ) -> None:
         """Apply the look, play the line and restore the look.
 
-        Sets started once playback has started.
+        The look goes on while the speech is rendered and processed, and
+        playback starts once both are done. Sets started once playback has
+        started. If the line never started, an applied look is restored
+        even without restore (and restore_movement).
         """
         stage = self.stage
         mood_def = MOODS.get(mood)
@@ -280,7 +286,9 @@ class _Perform:
 
         look_applied = False
         movement_sent = False
-        try:
+
+        async def apply_look() -> None:
+            nonlocal look_applied, movement_sent
             if mood_def:
                 look_applied = True
                 await stage.async_apply_mood(mood_def)
@@ -288,7 +296,13 @@ class _Perform:
                 movement_sent = True
                 await stage.async_send_movement(new_action)
 
-            playback = await stage.live_player().async_start_playback(audio_path)
+        try:
+            audio = await async_audio_with_look(
+                asyncio.create_task(apply_look()),
+                asyncio.create_task(self._async_prepare_audio(line)),
+            )
+
+            playback = await stage.live_player().async_start_playback(audio)
             started.set_result(None)
             try:
                 await asyncio.shield(playback)
@@ -301,9 +315,10 @@ class _Perform:
         except Exception as err:
             raise HomeAssistantError(f"Perform failed: {err}") from err
         finally:
-            if look_applied and self.data["restore"]:
+            spoken = started.done()
+            if look_applied and (self.data["restore"] or not spoken):
                 await stage.async_restore_look(old_eye_icon, old_lights)
-            if movement_sent and self.data["restore_movement"]:
+            if movement_sent and (self.data["restore_movement"] or not spoken):
                 await stage.async_restore_movement(old_action)
 
 

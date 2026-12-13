@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+from dataclasses import dataclass
 from functools import partial
 import logging
 from pathlib import Path, PurePosixPath
@@ -32,7 +33,11 @@ from .coordinator import SkellyCoordinator
 from .entity import SkellyCoordinatorEntity, async_run_command
 from .helpers import get_device_info, get_device_profile, get_eye_icon_path
 from .skelly_ultra_pkg import parser
-from .skelly_ultra_pkg.audio_processor import AudioProcessor, AudioProcessingError
+from .skelly_ultra_pkg.audio_processor import (
+    AudioProcessingError,
+    AudioProcessor,
+    ProcessedAudio,
+)
 from .uploads import async_resolve_audio_source, remove_temp_files
 
 _LOGGER = logging.getLogger(__name__)
@@ -61,6 +66,36 @@ LEAD_IN_NOISE_DB = -45.0
 
 # How often the live speaker asks the REST server whether its clip still plays
 STATUS_POLL_INTERVAL = 1.0
+# How often it asks from the clip's expected end on, for END_POLL_WINDOW
+# seconds, so the next line of a conversation can start soon after
+END_POLL_INTERVAL = 0.2
+END_POLL_WINDOW = 3.0
+
+
+@dataclass(frozen=True)
+class PreparedAudio:
+    """Audio processed for the live-mode speaker, ready to upload and play."""
+
+    data: bytes
+    # The name it is uploaded as (its extension names the format)
+    filename: str
+    # Shown as the speaker's media title while it plays
+    title: str
+    # Length in seconds, lead-in included
+    duration: float
+
+
+def _poll_delay(expected_end: float | None, now: float) -> float:
+    """Return how long to wait before the next playback status poll."""
+    if expected_end is None:
+        return STATUS_POLL_INTERVAL
+    remaining = expected_end - now
+    fast = min(END_POLL_INTERVAL, STATUS_POLL_INTERVAL)
+    if remaining > fast:
+        return min(STATUS_POLL_INTERVAL, remaining)
+    if remaining > -END_POLL_WINDOW:
+        return fast
+    return STATUS_POLL_INTERVAL
 
 
 def _media_title(media_id: str) -> str:
@@ -261,8 +296,71 @@ class SkellyLiveMediaPlayer(
         """
         await self._async_play(media_id)
 
-    async def _async_play(self, media_id: str, own_file: Path | None = None) -> None:
-        """Play media_id, or own_file: a file this integration made (no checks).
+    async def _async_process(self, media_path: Path, title: str) -> PreparedAudio:
+        """Process an audio file for the live-mode speaker.
+
+        Raises AudioProcessingError if the audio can't be processed.
+        """
+        _LOGGER.info(
+            "Processing audio file: %s (format: %s)", title, media_path.suffix.upper()
+        )
+
+        # Process audio using AudioProcessor (supports WAV, MP3, FLAC, OGG, etc.)
+        # Optionally resample to target format if TARGET_RESAMPLING is enabled
+        if TARGET_RESAMPLING:
+            _LOGGER.debug(
+                "Processing audio with resampling to %dHz mono", TARGET_SAMPLE_RATE
+            )
+            rate_options: dict[str, Any] = {
+                "target_sample_rate": TARGET_SAMPLE_RATE,
+                "target_channels": TARGET_CHANNELS,
+            }
+        else:
+            _LOGGER.debug(
+                "Processing audio with sample rate capped at %dHz",
+                MAX_UPLOAD_SAMPLE_RATE,
+            )
+            rate_options = {"max_sample_rate": MAX_UPLOAD_SAMPLE_RATE}
+        processed: ProcessedAudio = await self.hass.async_add_executor_job(
+            partial(
+                AudioProcessor.process_audio,
+                media_path,
+                **rate_options,
+                target_peak_db=TARGET_PEAK_DB,
+                lead_in_ms=LEAD_IN_MS,
+                lead_in_noise_db=LEAD_IN_NOISE_DB,
+                output_format=UPLOAD_FORMAT,
+            )
+        )
+
+        # The upload's extension must match its format, not the source's
+        upload_stem = Path(title).stem or "audio"
+        return PreparedAudio(
+            data=processed.data,
+            filename=f"{upload_stem}.{UPLOAD_FORMAT}",
+            title=title,
+            duration=processed.duration,
+        )
+
+    async def async_prepare(self, audio_file: Path) -> PreparedAudio:
+        """Process an audio file this integration made, for async_start_playback.
+
+        audio_file may be outside allowlist_external_dirs (e.g. rendered
+        speech in the temp folder). This doesn't touch the speaker, so it can
+        run while the speaker still plays another clip. Raises
+        HomeAssistantError if the audio can't be processed.
+        """
+        try:
+            return await self._async_process(audio_file, audio_file.name)
+        except Exception as err:
+            raise HomeAssistantError(
+                f"Couldn't process the audio: {str(err) or type(err).__name__}"
+            ) from err
+
+    async def _async_play(
+        self, media_id: str | None, prepared: PreparedAudio | None = None
+    ) -> None:
+        """Play media_id, or prepared: audio async_prepare made (no checks).
 
         media_id can be anything skelly_ultra.send_file takes: a media source
         ID (including text-to-speech), an http(s) URL, a /media/... path or
@@ -276,63 +374,19 @@ class SkellyLiveMediaPlayer(
 
         temp_files: list[Path] = []
         try:
-            media_path = own_file or await async_resolve_audio_source(
-                self.hass, media_id, temp_files
-            )
-            self._current_media_title = (
-                media_path.name if own_file else _media_title(media_id)
-            )
-
-            _LOGGER.info(
-                "Processing audio file: %s (format: %s)",
-                self._current_media_title,
-                media_path.suffix.upper(),
-            )
-
-            # Process audio using AudioProcessor (supports WAV, MP3, FLAC, OGG, etc.)
-            # Optionally resample to target format if TARGET_RESAMPLING is enabled
-            if TARGET_RESAMPLING:
-                _LOGGER.debug(
-                    "Processing audio with resampling to %dHz mono",
-                    TARGET_SAMPLE_RATE,
+            if prepared is None:
+                assert media_id is not None
+                media_path = await async_resolve_audio_source(
+                    self.hass, media_id, temp_files
                 )
-                file_data = await self.hass.async_add_executor_job(
-                    partial(
-                        AudioProcessor.process_to_bytes,
-                        media_path,
-                        target_sample_rate=TARGET_SAMPLE_RATE,
-                        target_channels=TARGET_CHANNELS,
-                        target_peak_db=TARGET_PEAK_DB,
-                        lead_in_ms=LEAD_IN_MS,
-                        lead_in_noise_db=LEAD_IN_NOISE_DB,
-                        output_format=UPLOAD_FORMAT,
-                    )
-                )
-            else:
-                _LOGGER.debug(
-                    "Processing audio with sample rate capped at %dHz",
-                    MAX_UPLOAD_SAMPLE_RATE,
-                )
-                file_data = await self.hass.async_add_executor_job(
-                    partial(
-                        AudioProcessor.process_to_bytes,
-                        media_path,
-                        max_sample_rate=MAX_UPLOAD_SAMPLE_RATE,
-                        target_peak_db=TARGET_PEAK_DB,
-                        lead_in_ms=LEAD_IN_MS,
-                        lead_in_noise_db=LEAD_IN_NOISE_DB,
-                        output_format=UPLOAD_FORMAT,
-                    )
-                )
+                prepared = await self._async_process(media_path, _media_title(media_id))
+            self._current_media_title = prepared.title
 
             # Use the client to upload and play audio via REST server
             # The client will handle the MAC address and target formatting.
-            # The upload's extension must match its format, not the source's.
-            upload_stem = Path(self._current_media_title).stem or "audio"
-            upload_name = f"{upload_stem}.{UPLOAD_FORMAT}"
             data = await self.adapter.client.play_audio_live_mode(
-                file_data,
-                filename=upload_name,
+                prepared.data,
+                filename=prepared.filename,
                 content_type=UPLOAD_CONTENT_TYPE,
             )
 
@@ -349,7 +403,9 @@ class SkellyLiveMediaPlayer(
 
             # Watch the REST server until the clip ends or is stopped
             stop = asyncio.Event()
-            task = asyncio.create_task(self._monitor_playback_status(stop))
+            task = asyncio.create_task(
+                self._monitor_playback_status(stop, prepared.duration)
+            )
             self._background_tasks.add(task)
             task.add_done_callback(self._background_tasks.discard)
             self._monitor_task = task
@@ -370,11 +426,8 @@ class SkellyLiveMediaPlayer(
             if temp_files:
                 await self.hass.async_add_executor_job(remove_temp_files, temp_files)
 
-    async def async_start_playback(self, audio_file: Path) -> asyncio.Task:
-        """Start playing an audio file and return a task that ends with it.
-
-        audio_file is one this integration made (e.g. rendered speech), so
-        it may be outside allowlist_external_dirs (it's in the temp folder).
+    async def async_start_playback(self, audio: PreparedAudio) -> asyncio.Task:
+        """Start playing audio from async_prepare and return a task that ends with it.
 
         Used by skelly_ultra.perform and converse. Raises HomeAssistantError
         if playback didn't start, like async_play_media. The task ends when
@@ -382,23 +435,32 @@ class SkellyLiveMediaPlayer(
         it shows the speaker as idle while the clip keeps playing.
         """
         self._monitor_task = None
-        await self._async_play(str(audio_file), own_file=audio_file)
+        await self._async_play(None, audio)
         if self._monitor_task is None:
             raise HomeAssistantError("Live mode playback didn't start")
         return self._monitor_task
 
-    async def _monitor_playback_status(self, stop: asyncio.Event) -> None:
+    async def _monitor_playback_status(
+        self, stop: asyncio.Event, duration: float | None = None
+    ) -> None:
         """Poll the REST server until this playback ends, or stop is set.
+
+        duration: the clip's length in seconds; around its expected end the
+        server is asked more often.
 
         Ends without an error when the clip ends, is stopped, or its status
         can't be read (perform and converse await this task). Only a
         cancellation is raised.
         """
         mac = self._playing_mac
+        loop = asyncio.get_running_loop()
+        expected_end = loop.time() + duration if duration is not None else None
         try:
             while not stop.is_set():
                 with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(stop.wait(), STATUS_POLL_INTERVAL)
+                    await asyncio.wait_for(
+                        stop.wait(), _poll_delay(expected_end, loop.time())
+                    )
                 if stop.is_set():
                     break
                 try:
