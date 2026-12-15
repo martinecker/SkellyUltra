@@ -102,7 +102,7 @@ async def async_setup_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_format_code)
     websocket_api.async_register_command(hass, ws_format_device)
 
-    if IMAGE_DIR.is_dir():
+    if await hass.async_add_executor_job(IMAGE_DIR.is_dir):
         hass.data[_IMAGE_VERSIONS_KEY] = await hass.async_add_executor_job(
             _image_versions
         )

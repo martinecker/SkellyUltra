@@ -117,7 +117,7 @@ async def test_download_error_wrapped(hass, media, aioclient_mock):
         await uploads.async_resolve_audio_source(
             hass, "http://example.com/a.mp3", temps
         )
-    uploads.remove_temp_files(temps)
+    assert temps == [], "no temp file is made for a failed download"
 
 
 async def test_media_url_symlink_and_absolute(hass, media, tmp_path):

@@ -34,11 +34,11 @@ from .perform import SERVICE_PERFORM, async_perform
 from .skelly_ultra_pkg.client import ConnectionLostError
 from .uploads import (
     FILE_TRANSFERS_KEY,
+    async_remove_temp_files,
     async_resolve_audio_source,
     async_upload_audio,
     async_upload_tts,
     normalize_target_filename,
-    remove_temp_files,
     transfer_failed,
 )
 
@@ -345,7 +345,7 @@ async def async_send_file_service(
             hass, adapter, entry_id, local_file, target_filename
         )
     finally:
-        remove_temp_files(temp_files)
+        await async_remove_temp_files(hass, temp_files)
 
     return (
         _uploaded_file_response(hass, entry_id, filename)

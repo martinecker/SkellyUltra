@@ -129,50 +129,28 @@ def remove_temp_files(temp_files: list[Path]) -> None:
             _LOGGER.debug("Failed to cleanup temp file: %s", temp_file)
 
 
-async def _async_download_to_temp_file(
-    hass: HomeAssistant, url: str, temp_files: list[Path]
-) -> Path:
-    """Download a URL to a new temp file and return its path."""
-    session = async_get_clientsession(hass)
+async def async_remove_temp_files(hass: HomeAssistant, temp_files: list[Path]) -> None:
+    """Delete temp files in the executor, ignoring any that are already gone.
 
-    temp_fd, temp_name = tempfile.mkstemp()
-    os.close(temp_fd)
-    temp_path = Path(temp_name)
-    temp_files.append(temp_path)
-
-    try:
-        async with session.get(url) as resp:
-            if resp.status != 200:
-                raise HomeAssistantError(f"Failed to download file: HTTP {resp.status}")
-            data = await resp.read()
-    except (aiohttp.ClientError, TimeoutError) as err:
-        raise HomeAssistantError(
-            f"Failed to download file: {type(err).__name__} {err}".rstrip()
-        ) from err
-
-    # Use executor for file write to avoid blocking
-    await hass.async_add_executor_job(temp_path.write_bytes, data)
-
-    return temp_path
-
-
-async def async_tts_to_temp_file(
-    hass: HomeAssistant, media_id: str, engine: str, prefix: str = "skelly_tts_"
-) -> Path:
-    """Generate the audio for a TTS media source ID into a new temp file.
-
-    The audio is fetched straight from the TTS manager, not over HTTP, so
-    this works without a configured HA URL. The caller deletes the file. If
-    the caller is cancelled while the file is written, it is deleted once
-    it has been.
+    Shielded, so the files still go if the caller is cancelled meanwhile.
     """
-    try:
-        extension, data = await tts.async_get_media_source_audio(hass, media_id)
-    except Exception as err:
-        raise HomeAssistantError(f"Text-to-speech with {engine} failed: {err}") from err
+    if temp_files:
+        await asyncio.shield(
+            hass.async_add_executor_job(remove_temp_files, list(temp_files))
+        )
+
+
+async def _async_write_temp_file(
+    hass: HomeAssistant, data: bytes, prefix: str, suffix: str = ""
+) -> Path:
+    """Write data to a new temp file in the executor and return its path.
+
+    The caller deletes the file. If the caller is cancelled while the file
+    is written, it is deleted once it has been.
+    """
 
     def write() -> Path:
-        temp_fd, temp_name = tempfile.mkstemp(prefix=prefix, suffix=f".{extension}")
+        temp_fd, temp_name = tempfile.mkstemp(prefix=prefix, suffix=suffix)
         try:
             with os.fdopen(temp_fd, "wb") as file:
                 file.write(data)
@@ -193,6 +171,42 @@ async def async_tts_to_temp_file(
 
         future.add_done_callback(remove)
         raise
+
+
+async def _async_download_to_temp_file(
+    hass: HomeAssistant, url: str, temp_files: list[Path]
+) -> Path:
+    """Download a URL to a new temp file and return its path."""
+    session = async_get_clientsession(hass)
+    try:
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                raise HomeAssistantError(f"Failed to download file: HTTP {resp.status}")
+            data = await resp.read()
+    except (aiohttp.ClientError, TimeoutError) as err:
+        raise HomeAssistantError(
+            f"Failed to download file: {type(err).__name__} {err}".rstrip()
+        ) from err
+
+    temp_path = await _async_write_temp_file(hass, data, "skelly_download_")
+    temp_files.append(temp_path)
+    return temp_path
+
+
+async def async_tts_to_temp_file(
+    hass: HomeAssistant, media_id: str, engine: str, prefix: str = "skelly_tts_"
+) -> Path:
+    """Generate the audio for a TTS media source ID into a new temp file.
+
+    The audio is fetched straight from the TTS manager, not over HTTP, so
+    this works without a configured HA URL. The caller deletes the file
+    (see _async_write_temp_file).
+    """
+    try:
+        extension, data = await tts.async_get_media_source_audio(hass, media_id)
+    except Exception as err:
+        raise HomeAssistantError(f"Text-to-speech with {engine} failed: {err}") from err
+    return await _async_write_temp_file(hass, data, prefix, f".{extension}")
 
 
 async def _async_tts_media_to_temp_file(
@@ -298,7 +312,7 @@ async def async_resolve_audio_source(
     - Media source ID (media-source://...), including text-to-speech IDs
 
     Any temp file created here is appended to `temp_files`. The caller owns
-    that list and must pass it to remove_temp_files once the upload is done,
+    that list and must pass it to async_remove_temp_files once the upload is done,
     whether it succeeded or not.
     """
     _LOGGER.info("Processing file for upload: %s", source)
@@ -635,11 +649,11 @@ async def async_upload_audio(
             _with_old_file_note(str(error), deleted_old_file, new_file_landed)
         ) from exc
     finally:
-        remove_temp_files(temp_files)
-
         # Remove from tracking, unless another upload has taken over
         if transfers.get(entry_id) is transfer_manager:
             del transfers[entry_id]
+
+        await async_remove_temp_files(hass, temp_files)
 
     if not file_list_refreshed:
         _LOGGER.debug("Refreshing file list after successful upload")
@@ -964,4 +978,4 @@ async def async_upload_tts(
             hass, adapter, entry_id, local_file, target_filename
         )
     finally:
-        remove_temp_files(temp_files)
+        await async_remove_temp_files(hass, temp_files)

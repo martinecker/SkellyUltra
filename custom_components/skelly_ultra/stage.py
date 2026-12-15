@@ -36,7 +36,7 @@ from .file_settings import (
     live_light_settings,
 )
 from .helpers import get_device_profile, movement_bits
-from .uploads import async_tts_to_temp_file, remove_temp_files
+from .uploads import async_remove_temp_files, async_tts_to_temp_file
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -208,7 +208,7 @@ async def async_render_tts(
 
 async def async_remove_file(hass: HomeAssistant, path: Path) -> None:
     """Delete a temporary file, ignoring errors."""
-    await hass.async_add_executor_job(remove_temp_files, [path])
+    await async_remove_temp_files(hass, [path])
 
 
 async def async_wait_for_camera_update(

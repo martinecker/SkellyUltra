@@ -38,7 +38,7 @@ from .skelly_ultra_pkg.audio_processor import (
     AudioProcessor,
     ProcessedAudio,
 )
-from .uploads import async_resolve_audio_source, remove_temp_files
+from .uploads import async_remove_temp_files, async_resolve_audio_source
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -423,8 +423,7 @@ class SkellyLiveMediaPlayer(
                 f"Couldn't play the audio: {str(err) or type(err).__name__}"
             ) from err
         finally:
-            if temp_files:
-                await self.hass.async_add_executor_job(remove_temp_files, temp_files)
+            await async_remove_temp_files(self.hass, temp_files)
 
     async def async_start_playback(self, audio: PreparedAudio) -> asyncio.Task:
         """Start playing audio from async_prepare and return a task that ends with it.
@@ -554,6 +553,24 @@ class SkellyLiveMediaPlayer(
         self.async_write_ha_state()
 
 
+def _read_eye_icons(profile: dict) -> dict[int, str]:
+    """Return the device type's eye icons (1..n) as data URLs (does file I/O)."""
+    icons: dict[int, str] = {}
+    for icon_num in range(1, len(profile["eye_icons"]) + 1):
+        img_path = get_eye_icon_path(profile, icon_num)
+        if img_path is None or not img_path.is_file():
+            _LOGGER.debug("Eye icon image not found: %s", img_path)
+            continue
+        try:
+            img_data = img_path.read_bytes()
+        except OSError:
+            _LOGGER.warning("Failed to load eye icon image %d: %s", icon_num, img_path)
+            continue
+        img_base64 = base64.b64encode(img_data).decode("utf-8")
+        icons[icon_num] = f"data:image/png;base64,{img_base64}"
+    return icons
+
+
 class SkellyInternalFilesPlayer(
     _SkellyVolumeControlMixin, SkellyCoordinatorEntity, MediaPlayerEntity
 ):
@@ -613,23 +630,9 @@ class SkellyInternalFilesPlayer(
         This prevents blocking I/O operations in the entity_picture property
         which is called during state updates.
         """
-        # Load all eye icons of this device type (1..n)
-        for icon_num in range(1, len(self._profile["eye_icons"]) + 1):
-            img_path = get_eye_icon_path(self._profile, icon_num)
-
-            if img_path is None or not img_path.is_file():
-                _LOGGER.debug("Eye icon image not found: %s", img_path)
-                continue
-
-            try:
-                # Use executor to avoid blocking the event loop
-                img_data = await self.hass.async_add_executor_job(img_path.read_bytes)
-                img_base64 = base64.b64encode(img_data).decode("utf-8")
-                self._eye_icon_cache[icon_num] = f"data:image/png;base64,{img_base64}"
-            except (OSError, UnicodeDecodeError):
-                _LOGGER.warning(
-                    "Failed to load eye icon image %d: %s", icon_num, img_path
-                )
+        self._eye_icon_cache = await self.hass.async_add_executor_job(
+            _read_eye_icons, self._profile
+        )
 
     @callback
     def _handle_device_event(self, event: Any) -> None:
