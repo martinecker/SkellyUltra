@@ -19,6 +19,7 @@ from .entity import (
     SkellyEntity,
     async_run_command,
     async_turn_on_live_mode,
+    require_known,
 )
 from .helpers import get_device_info, get_device_profile
 from .live_light_scene import check_live_colors_settable
@@ -292,7 +293,7 @@ class SkellyColorCycleSwitch(SkellyCoordinatorEntity, SwitchEntity):
         Not while a light scene preset plays its own colors.
         """
         check_live_colors_settable(self.coordinator)
-        r, g, b = self.light_data(self.channel).get("rgb") or (255, 255, 255)
+        r, g, b = require_known(self.light_data(self.channel).get("rgb"), "light color")
         color_cycle = 1 if enable else 0
         await self._async_command(
             self.coordinator.adapter.client.set_light_rgb(
@@ -359,14 +360,17 @@ class SkellyMovementSwitch(SkellyCoordinatorEntity, SwitchEntity):
         """Turn movement for this body part on or off."""
         # The lock keeps switches toggled quickly from undoing each other
         async with self.coordinator.action_lock:
-            current_action = self.coordinator_data.get("action") or 0
-
             if self._bit_value == 255:
+                # "All" doesn't depend on the other parts
                 new_action = 255 if enable else 0
-            elif enable:
-                new_action = current_action | self._bit_value
             else:
-                new_action = current_action & ~self._bit_value
+                current_action = require_known(
+                    self.coordinator_data.get("action"), "movement setting"
+                )
+                if enable:
+                    new_action = current_action | self._bit_value
+                else:
+                    new_action = current_action & ~self._bit_value
 
             await async_run_command(
                 self.coordinator.adapter.client.set_movement_action(new_action),

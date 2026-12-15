@@ -11,7 +11,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 
 from .coordinator import SkellyCoordinator
 from .data import SkellyConfigEntry
-from .entity import SkellyCoordinatorEntity, async_run_command
+from .entity import SkellyCoordinatorEntity, async_run_command, require_known
 from .helpers import get_device_info, get_device_profile
 from .live_light_scene import check_live_colors_settable, live_light_command_in_scene
 
@@ -86,7 +86,9 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
         Without a brightness, the last known one is used, or full brightness
         if the light was off, so the light turns on. While a light scene
         preset is on, the brightness goes out with all lights and the scene,
-        and a color is refused: the preset plays its own colors.
+        and a color is refused: the preset plays its own colors. A color is
+        also refused until a poll has read the color cycle setting, which it
+        goes out with.
         """
         client = self.coordinator.adapter.client
         brightness = kwargs.get("brightness")
@@ -94,16 +96,22 @@ class SkellyChannelLight(SkellyCoordinatorEntity, LightEntity):
             brightness = self.brightness or 255
         brightness = int(brightness)
         changes: dict = {}
+        cycle = None
         if kwargs.get("rgb_color") is not None:
             check_live_colors_settable(self.coordinator)
+            # The color goes out with color cycling as it is
+            cycle = require_known(
+                self.light_data(self._channel).get("color_cycle"),
+                "color cycle setting",
+            )
 
         async def send() -> None:
             if (rgb := kwargs.get("rgb_color")) is not None:
                 r, g, b = (int(x) for x in rgb)
-                # Keep color cycling as it is
-                cycle = self.light_data(self._channel).get("color_cycle") == 1
                 await async_run_command(
-                    client.set_light_rgb(self._channel, r, g, b, 1 if cycle else 0),
+                    client.set_light_rgb(
+                        self._channel, r, g, b, 1 if cycle == 1 else 0
+                    ),
                     "Couldn't set the light color",
                 )
                 changes["rgb"] = (r, g, b)

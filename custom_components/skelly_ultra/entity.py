@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -18,6 +18,24 @@ if TYPE_CHECKING:
     from .client_adapter import SkellyClientAdapter
 
 _LOGGER = logging.getLogger(__name__)
+
+_T = TypeVar("_T")
+
+
+def require_known(value: _T | None, what: str) -> _T:
+    """Return value; raise HomeAssistantError if the device hasn't reported it.
+
+    For a write that keeps a setting as it is, e.g. the color when color
+    cycling is switched. Until the first poll has read the setting, filling
+    in a default would overwrite what is set on the device. what names the
+    setting in the error, e.g. "light color".
+    """
+    if value is None:
+        raise HomeAssistantError(
+            f"The Skelly's {what} hasn't been read from the device yet; "
+            "try again once it has been polled"
+        )
+    return value
 
 
 async def async_run_command(command: Awaitable[Any], failure: str) -> Any:

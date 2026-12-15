@@ -136,6 +136,9 @@ class FakeSkellyDevice:
         # Chunks larger than this get lost (an MTU the link can't carry)
         self.max_chunk_payload: int | None = None
         self.unresponsive = False  # swallow queries (simulates a hung device)
+        # True: hold live-mode queries (AAE1) until release_live_mode_queries()
+        self.hold_live_mode_queries = False
+        self._held_frames: list[bytes] = []
         # BBC8 result byte (0: done); None: no reply, and no format
         self.format_result: int | None = 0
         self.format_count = 0
@@ -241,9 +244,19 @@ class FakeSkellyDevice:
             and tag.startswith("AAD")
         ):
             return
+        if self.hold_live_mode_queries and tag == "AAE1":
+            self._held_frames.append(data)
+            return
         handler = getattr(self, f"_cmd_{tag}", None)
         if handler is not None:
             handler(p)
+
+    def release_live_mode_queries(self) -> None:
+        """Answer the held live-mode queries, and the next ones at once."""
+        self.hold_live_mode_queries = False
+        held, self._held_frames = self._held_frames, []
+        for frame in held:
+            self._handle(frame)
 
     @staticmethod
     def _name_after(p: bytes, offset: int, with_length: bool = True) -> str:
