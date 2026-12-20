@@ -43,7 +43,9 @@ describe("suggestStem", () => {
 		const stem = suggestStem(`${"🎃".repeat(40)}.mp3`, MAX);
 		expect(nameLength(stem)).toBe(MAX - 4);
 		expect(filenameProblem(stem, MAX)).toBeUndefined();
-		expect(suggestStem(`${"a".repeat(28)} b.ogg`, MAX)).toBe("a".repeat(28));
+		expect(suggestStem(`${"a".repeat(MAX - 5)} b.ogg`, MAX)).toBe(
+			"a".repeat(MAX - 5),
+		);
 	});
 });
 

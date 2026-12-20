@@ -79,9 +79,8 @@ def normalize_target_filename(target_filename: str) -> str:
     """
     target_filename = f"{Path(target_filename).stem}.mp3"
 
-    # The device accepts an upload with a filename longer than this, acking
-    # transfer/confirm with failed=0, but then silently never lists the file
-    # afterward. Reject up front instead of failing silently.
+    # Longer names either never show up on the device or mix up its settings
+    # records (see MAX_FILENAME_LENGTH). Reject up front instead.
     if len(target_filename) > MAX_FILENAME_LENGTH:
         raise HomeAssistantError(
             f'Target filename "{target_filename}" is {len(target_filename)} '

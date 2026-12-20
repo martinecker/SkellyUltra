@@ -24,11 +24,13 @@ class LightScene(IntEnum):
     CHRISTMAS = 2
 
 
-# Device silently drops an upload whose target filename exceeds this length:
-# the transfer/confirm commands still ack with failed=0, but the file never
-# appears in the file list afterward. Confirmed empirically: 33 chars works,
-# 34 chars fails.
-MAX_FILENAME_LENGTH = 33
+# Longest device filename, .mp3 included. The device drops an upload over 33
+# characters (every reply OK, but the file never shows up in the file list),
+# and with several names of 31-33 characters on the device it mixes up their
+# settings records: files share another file's settings, and every upload or
+# play-order write leaks records. 30 is the most the official app produces
+# and tested clean.
+MAX_FILENAME_LENGTH = 30
 
 # The device's play order holds at most this many files. A C9 write for
 # position 11 or later overwrites the live settings (lights, eyes, movement)

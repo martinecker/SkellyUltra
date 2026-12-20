@@ -52,7 +52,7 @@
 			}
 		],
 		"max_effect_speed": 10,
-		"max_filename_length": 33,
+		"max_filename_length": 30,
 		"light_scenes": [
 			{
 				"value": 0,

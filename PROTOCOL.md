@@ -117,7 +117,7 @@ The one exception is the keep-alive, `FE DC <payload> EF`.
 
   In replies (BBD0) the name runs from after the marker to the byte before the CRC.
 
-  Device file names include the `.mp3` extension. Names over **33 characters** (`MAX_FILENAME_LENGTH`) are silently dropped on upload (see [§16](#16-device-quirks)).
+  Device file names include the `.mp3` extension. Names over 33 characters are silently dropped on upload, and several names of 31 to 33 characters on one device corrupt its settings records, so keep names to **30 characters** (`MAX_FILENAME_LENGTH`), the most the official app produces (see [§16](#16-device-quirks)).
 
 ## 4. Files: serial, cluster and position
 
@@ -521,7 +521,7 @@ The app asks LAME for 16 kbps; LAME raises it to 32, the lowest bitrate MPEG-1 a
 
 | Quirk | What happens |
 |---|---|
-| **Long file names** | A name over 33 characters, `.mp3` included, uploads with every reply OK, but the file never shows up in D0. |
+| **Long file names** | A name over 33 characters, `.mp3` included, uploads with every reply OK, but the file never shows up in D0. With several names of 31 to 33 characters on the device, their settings records get mixed up: those files report another file's position and settings in D0, and each upload, play-order write (C9) or delete adds settings records instead of one or none. Names of up to 30 characters behave normally. |
 | **Overwriting** | Uploading a file under an existing name replaces it. The device resets that file's movement, eye and light settings to defaults, and leaks a settings record ([§12](#12-playback-delete-and-format)). |
 | **New file and the play order** | Uploading a new file garbles the play order ([§11](#11-play-order)). |
 | **Play order over 10** | Play order positions past 10 overwrite the live settings in flash ([§11](#11-play-order)). |

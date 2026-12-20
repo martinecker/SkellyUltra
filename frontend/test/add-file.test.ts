@@ -394,9 +394,9 @@ describe("add file dialog", () => {
 		await type(el, nameInput(el), "a/b");
 		expect(hint()).toContain("can't contain /");
 		expect(sendButton(el).disabled).toBe(true);
-		await type(el, nameInput(el), "a".repeat(30));
-		expect(hint()).toContain("at most 33 characters");
-		expect(hint()).toContain("34 / 33");
+		await type(el, nameInput(el), "a".repeat(27));
+		expect(hint()).toContain("at most 30 characters");
+		expect(hint()).toContain("31 / 30");
 		await type(el, nameInput(el), " ");
 		expect(hint()).toContain("Enter a name");
 		await type(el, nameInput(el), "hello");

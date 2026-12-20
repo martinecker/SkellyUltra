@@ -1,5 +1,5 @@
 {
-	"max_filename_length": 33,
+	"max_filename_length": 30,
 	"cases": [
 		{
 			"stem": "boo",
@@ -18,11 +18,11 @@
 			"valid": true
 		},
 		{
-			"stem": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"stem": "aaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"valid": true
 		},
 		{
-			"stem": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+			"stem": "aaaaaaaaaaaaaaaaaaaaaaaaaaa",
 			"valid": false,
 			"problem": "long"
 		},
@@ -31,11 +31,11 @@
 			"valid": true
 		},
 		{
-			"stem": "🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃",
+			"stem": "🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃",
 			"valid": true
 		},
 		{
-			"stem": "🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃",
+			"stem": "🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃🎃",
 			"valid": false,
 			"problem": "long"
 		},

@@ -1074,7 +1074,7 @@ device_profile:
   eye_icons:  # empty on Lethal Lily
     - {value: 1, label: 1 Blue Eyeball, url: /skelly_ultra/images/skelly/eye_icon_1.png}
   max_effect_speed: 10
-  max_filename_length: 33  # the longest filename the device takes, with .mp3
+  max_filename_length: 30  # the longest filename the device takes, with .mp3
   light_scenes:  # empty on firmware without light scenes
     - {value: 0, label: Custom, lights: []}
     - {value: 1, label: Halloween, lights: [{channel: 0, rgb: [253, 148, 42]}, {channel: 1, rgb: [118, 55, 253]}]}
